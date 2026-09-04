@@ -4,10 +4,15 @@ Nationwide weather event log and anomaly scanner. Ingests NOAA station history a
 
 ```bash
 uv sync
-uv run wxledger
+uv run wxledger fetch  --place "Van Buren, AR" --radius 50mi   # ~1 min with a warm cache
+uv run wxledger scan   --place "Van Buren, AR" --radius 50mi   # ~30 s, writes the ledger
+uv run wxledger report --place "Van Buren, AR" --radius 50mi   # out/van-buren-ar-50mi/findings.md
+uv run wxledger status
 ```
 
-**State:** scaffolded, no features yet. First target is Van Buren, Arkansas: the Fort Smith station across the river (continuous since June 1882 as a threaded record; GHCN-Daily carries it from October 1900 under two station ids) and Crawford County storm events. See [STATE.md](STATE.md).
+`--county 05033`, `--county "Crawford, AR"` and `--state AR` work in place of `--place`. Raw downloads and the DuckDB file live under `data/`; delete it to start over.
+
+**State:** fetch, scan and report run end to end for one area. First area is Van Buren, Arkansas: 39 long-record stations within 50 miles (including both Fort Smith ids) and 11 counties in AR and OK. Findings are unreviewed candidates until the review pass has been over them. See [STATE.md](STATE.md).
 
 ## What it will do
 

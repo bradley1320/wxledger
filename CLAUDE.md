@@ -36,6 +36,23 @@ adherence measurably drops.
   on `(source, source_id)` and let the review layer reconcile, never dedupe at
   ingest.
 
+- **Storm Events legacy times.** BEGIN_TIME can be 2400 or carry minute 75 in
+  1950s and 1960s rows while the date is fine. Fall back to midnight, never
+  drop the row; the 1950s tornado sample is thin already. BEGIN_DATE_TIME has
+  two-digit years: never parse it, build timestamps from YEARMONTH, DAY, TIME.
+- **The 2024 gazetteer has no Connecticut counties** (planning regions since
+  2022) and keys Puerto Rico as 72 where Storm Events uses 99. CT events land
+  in event_counties with no matching county row; PR events get state NULL.
+  Fix in area.ensure_gazetteer when either place matters.
+- **Retired NWS zones map to nothing.** 12 to 20 percent of zone-type events
+  nationally (CA, AK, NM, WY, OR, UT, MT) name zones absent from the current
+  correlation file. Near zero for Arkansas. A CZ_NAME match against county
+  names would recover many; add via='zone_name' if that is built.
+- **GHCN inventory years are a span, not a count.** last_year minus first_year
+  counts gaps as coverage: 1900 to 1910 plus 2000 to 2026 reads as 127 years.
+  The area resolver uses the span to pick stations; detectors recheck on the
+  loaded series and skip what is really short.
+
 ### Analysis
 - **Fort Smith station history is not climate.** GHCN-Daily has two ids:
   USC00032580 (downtown, 1900-10-01 to 1945-09-26) and USW00013964 (airport,
@@ -73,6 +90,18 @@ adherence measurably drops.
 - **Location is a parameter.** No station id, county FIPS, or place name is a
   module-level constant. The first pass passes Fort Smith and Crawford County
   in from the CLI.
+
+- **DuckDB to polars needs pyarrow, which is not a dependency.** `con.register(df)`,
+  `rel.pl()` and `df.to_arrow()` all raise without it. Pull results with
+  `fetchnumpy()` (series.py) or the Arrow PyCapsule adapter in area.py. Do not
+  add pyarrow casually; the extras split is deliberate.
+- **Python UDFs in DuckDB cost about 1.5 ms per row.** parse_damage as a UDF
+  made one nationwide Storm Events year take 213 s. Express row logic in SQL
+  and keep the Python twin for tests.
+- **Key findings on the resolved area label.** `--county 05033` and
+  `--county "Crawford, AR"` both resolve to 'Crawford County, AR'; detectors
+  stamp that label. Keying on the raw flag text collided on finding_id at the
+  second scan and left the county report empty.
 
 ## Conventions
 - Heavy deps are extras, imported inside the function that needs them.

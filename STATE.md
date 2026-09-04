@@ -5,24 +5,35 @@ believes it.*
 
 ## What's done
 - 2026-09-04: Scaffolded from the house template: uv + ruff + pytest + CI + pre-commit.
-- Core deps declared and locked: duckdb, polars, httpx. Extras declared:
-  `climate` (xclim) and `motifs` (stumpy). Nothing imports any of them yet.
+- 2026-09-04: The pipeline works end to end for one area. `store.py` (DuckDB
+  schema), `area.py` (place/county/state to stations and counties via the
+  Census gazetteer and the GHCN inventory), `ghcn.py` (per-station files to
+  `daily_obs`, tenths converted, QFLAG dropped), `storm_events.py` (yearly
+  NCEI files to `events` and `event_counties`, zone rows fanned out through the
+  NWS correlation file), three detectors (`records`, `anomaly`,
+  `seasonality`), `fdr.py`, `findings.py`, `report.py`, and the CLI.
+- First run, Van Buren AR at 50 mi: 39 stations, 11 counties (AR and OK),
+  4.3 M daily observations, 129 k events since 1950, 599 candidate findings of
+  which 83 carry a q-value. Fetch 55 s with a warm cache, scan 30 s.
+- 123 tests, offline by default; four live-network tests behind WXLEDGER_NET.
 
 ## What's next
-1. `store.py`: open the DuckDB file under `data/`, create the unified `events`
-   table and a `daily_obs` table, idempotent upsert keyed on `(source, source_id)`.
-2. `ghcn.py`: resolve an area (city plus radius, county, or state) to a
-   station list using `ghcnd-stations.txt` and `ghcnd-inventory.txt`, prefer
-   long records, fetch those stations' per-station files (first area: Van
-   Buren AR, which picks up both Fort Smith ids: USC00032580 downtown 1900 to
-   1945 and USW00013964 airport 1945 onward), drop QFLAG rows, convert
-   tenths to real units, write Parquet partitioned by station and year.
-3. `storm_events.py`: fetch NCEI Storm Events yearly CSVs, filter to a county
-   list (first: Crawford County AR, FIPS 05033, plus neighbors), keep
-   `CZ_TYPE` and `WFO`, load into `events`.
-4. First detectors on Fort Smith: records for the date, day-of-year anomaly
-   with return period, seasonal clustering of Crawford County events by type.
-5. Run it and look at the ledger together before adding more detectors.
+1. Review pass over the first ledger: which candidates are artifacts (station
+   moves, closed stations, reporting bias, the pooled AR+OK baseline) and which
+   are worth a closer look. Promote or reject in `findings.status`.
+2. Seasonality baseline: compare a county with its neighbours within a radius,
+   not with the rest of two pooled states. Most "peaks earlier" findings in the
+   first run read as the Arkansas-versus-Oklahoma seasonal gradient, not as
+   anything about one county.
+3. Report: the 459 anomaly findings make `findings.md` 1.3 MB. Render anomaly
+   as one compact table per station, and add plots (matplotlib as an extra).
+4. Records: a station that closed in 1994 gets a 1985 to 1994 window; say so
+   in the title (done) and consider excluding stations closed before 2000 from
+   the recent-records comparison.
+5. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+   VTEC warning archive for the near-real-time side.
+6. County polygons instead of centroid radii; Connecticut counties and Puerto
+   Rico in the gazetteer; retired NWS zones via CZ_NAME matching.
 
 ## What's blocked
 Nothing.
@@ -30,6 +41,15 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-04: **DuckDB reads the raw gz files directly; no Parquet
+  intermediate.** The plan said Parquet partitioned by station and year.
+  DuckDB's read_csv takes the .csv.gz straight from the cache, so a second
+  copy buys nothing at this scale. Revisit when nationwide, where Parquet
+  partitions make backfills resumable.
+- 2026-09-04: **daily_obs has no primary key; events does.** A key index on
+  two billion observation rows would not fit in RAM, so loaders delete a
+  station's rows and re-insert in one transaction. Events are two million
+  rows and keep (source, source_id) with INSERT OR REPLACE.
 - 2026-09-04: **Holdout split is 1900 to 2000 against 2001 onward.** GHCN-Daily
   has no Fort Smith data before October 1900; the June 1882 start belongs to
   the ACIS threaded record, which is not a planned source yet. Rejected 1882

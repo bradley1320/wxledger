@@ -919,7 +919,9 @@ source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
     { name = "httpx" },
+    { name = "numpy" },
     { name = "polars" },
+    { name = "scipy" },
 ]
 
 [package.optional-dependencies]
@@ -940,7 +942,9 @@ dev = [
 requires-dist = [
     { name = "duckdb", specifier = ">=1.1" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "numpy", specifier = ">=2.5.2" },
     { name = "polars", specifier = ">=1.0" },
+    { name = "scipy", specifier = ">=1.18.1" },
     { name = "stumpy", marker = "extra == 'motifs'", specifier = ">=1.13" },
     { name = "xclim", marker = "extra == 'climate'", specifier = ">=0.50" },
 ]

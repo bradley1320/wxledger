@@ -1,0 +1,229 @@
+"""DuckDB store: one local file, schema applied on connect, idempotent by design.
+
+Why DuckDB and not pandas: the eventual load is every US station (~2 billion
+daily rows) on a 32 GB machine. DuckDB works out of core; aggregate in SQL and
+pull results, never whole tables (see CLAUDE.md).
+
+Idempotency rules, so any fetch can be re-run:
+- daily_obs has no primary key on purpose. An ART index on billions of rows
+  is the one thing that would not fit in RAM. Loaders DELETE a station's rows
+  and re-INSERT inside one transaction instead.
+- events is keyed on (source, source_id) and loaded with INSERT OR REPLACE;
+  the same physical event may arrive from several sources and stays as
+  several rows, one per source. Reconciling them is the review layer's job.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+
+import duckdb
+
+DEFAULT_DATA_DIR = Path("data")
+DB_NAME = "wxledger.duckdb"
+
+SCHEMA = """
+-- GHCN-Daily station list (ghcnd-stations.txt) and per-element coverage
+-- (ghcnd-inventory.txt). Both are small and refreshed monthly.
+CREATE TABLE IF NOT EXISTS stations (
+    station_id   VARCHAR PRIMARY KEY,
+    lat          DOUBLE NOT NULL,
+    lon          DOUBLE NOT NULL,
+    elev_m       DOUBLE,            -- NULL where the file says -999.9
+    state        VARCHAR,           -- US state / CA province code, else NULL
+    name         VARCHAR,
+    gsn_flag     VARCHAR,
+    hcn_crn_flag VARCHAR,
+    wmo_id       VARCHAR
+);
+CREATE TABLE IF NOT EXISTS station_inventory (
+    station_id VARCHAR NOT NULL,
+    element    VARCHAR NOT NULL,
+    first_year INTEGER NOT NULL,
+    last_year  INTEGER NOT NULL,
+    PRIMARY KEY (station_id, element)
+);
+
+-- Long format, one row per (station, day, element). Values are in REAL units
+-- (degC, mm, m/s): the tenths conversion happens at ingest. Rows carrying a
+-- non-blank Q_FLAG are dropped at ingest and counted in ingest_log.
+CREATE TABLE IF NOT EXISTS daily_obs (
+    station_id VARCHAR NOT NULL,
+    date       DATE    NOT NULL,
+    element    VARCHAR NOT NULL,
+    value      DOUBLE  NOT NULL,
+    unit       VARCHAR NOT NULL,    -- 'degC' | 'mm' | 'm/s' | 'raw'
+    mflag      VARCHAR,
+    sflag      VARCHAR
+);
+
+-- Census Gazetteer: county centroids and place (city) centroids, for turning
+-- "Van Buren, AR" or "Crawford, AR" into coordinates without a geocoder.
+CREATE TABLE IF NOT EXISTS counties (
+    county_fips VARCHAR PRIMARY KEY,  -- 5 digits, state + county
+    state       VARCHAR NOT NULL,
+    name        VARCHAR NOT NULL,
+    lat         DOUBLE NOT NULL,
+    lon         DOUBLE NOT NULL,
+    land_sqkm   DOUBLE
+);
+CREATE TABLE IF NOT EXISTS places (
+    geoid VARCHAR PRIMARY KEY,
+    state VARCHAR NOT NULL,
+    name  VARCHAR NOT NULL,          -- as in the gazetteer, e.g. 'Van Buren city'
+    lat   DOUBLE NOT NULL,
+    lon   DOUBLE NOT NULL
+);
+
+-- NWS zone -> county correlation. Storm Events rows with CZ_TYPE = 'Z' carry
+-- a forecast zone, not a county; this is how they reach event_counties.
+CREATE TABLE IF NOT EXISTS zone_counties (
+    state       VARCHAR NOT NULL,   -- 2-letter
+    zone        VARCHAR NOT NULL,   -- 3-digit zone number within the state
+    cwa         VARCHAR,            -- forecast office
+    zone_name   VARCHAR,
+    county_fips VARCHAR NOT NULL,
+    county_name VARCHAR,
+    PRIMARY KEY (state, zone, county_fips)
+);
+
+-- The unified event log. Every source maps into this shape; source-specific
+-- fields that do not fit stay in the source's raw file.
+CREATE TABLE IF NOT EXISTS events (
+    source            VARCHAR NOT NULL,   -- 'ncei_storm_events' | 'spc' | 'iem_lsr' | 'wxledger'
+    source_id         VARCHAR NOT NULL,   -- EVENT_ID for Storm Events
+    event_type        VARCHAR NOT NULL,   -- source's own label, e.g. 'Thunderstorm Wind'
+    begin_ts          TIMESTAMP,          -- local time in `timezone`
+    end_ts            TIMESTAMP,
+    timezone          VARCHAR,            -- CZ_TIMEZONE, e.g. 'CST-6'
+    state             VARCHAR,            -- 2-letter where known
+    state_fips        VARCHAR,
+    cz_type           VARCHAR,            -- 'C' county | 'Z' zone | 'M' marine
+    cz_fips           VARCHAR,            -- county or zone number within state
+    cz_name           VARCHAR,
+    wfo               VARCHAR,            -- reporting office, for the spatial-coherence check
+    begin_lat         DOUBLE,
+    begin_lon         DOUBLE,
+    end_lat           DOUBLE,
+    end_lon           DOUBLE,
+    magnitude         DOUBLE,
+    magnitude_type    VARCHAR,            -- 'EG' estimated gust, 'MS' measured sustained, ...
+    tor_f_scale       VARCHAR,
+    tor_length_mi     DOUBLE,
+    tor_width_yd      DOUBLE,
+    injuries_direct   INTEGER,
+    injuries_indirect INTEGER,
+    deaths_direct     INTEGER,
+    deaths_indirect   INTEGER,
+    damage_property   DOUBLE,             -- USD, parsed from '25K' / '1.5M'
+    damage_crops      DOUBLE,
+    episode_id        VARCHAR,
+    narrative         VARCHAR,
+    episode_narrative VARCHAR,
+    data_source       VARCHAR,
+    ingested_at       TIMESTAMP NOT NULL,
+    PRIMARY KEY (source, source_id)
+);
+
+-- Which counties an event touches. County rows map 1:1; zone rows fan out to
+-- every county in the zone via zone_counties. Query events by county through
+-- this table, never by events.cz_fips alone.
+CREATE TABLE IF NOT EXISTS event_counties (
+    source      VARCHAR NOT NULL,
+    source_id   VARCHAR NOT NULL,
+    county_fips VARCHAR NOT NULL,
+    via         VARCHAR NOT NULL,        -- 'county' | 'zone'
+    PRIMARY KEY (source, source_id, county_fips)
+);
+
+-- The candidate ledger. Detectors write here; the review layer changes status.
+CREATE TABLE IF NOT EXISTS findings (
+    finding_id          VARCHAR PRIMARY KEY,   -- stable hash of detector|area|subject|title
+    detector            VARCHAR NOT NULL,
+    area                VARCHAR NOT NULL,      -- Area.label of the scan that produced it
+    subject             VARCHAR NOT NULL,      -- station id or county fips
+    title               VARCHAR NOT NULL,
+    detail              VARCHAR,               -- markdown
+    effect_size         DOUBLE,
+    p_value             DOUBLE,
+    q_value             DOUBLE,                -- Benjamini-Hochberg within the detector run
+    return_period_years DOUBLE,
+    begin_date          DATE,
+    end_date            DATE,
+    n_tests             INTEGER,               -- tests the detector ran in this scan
+    holdout             VARCHAR NOT NULL,      -- 'confirmed' | 'unconfirmed' | 'n/a'
+    status              VARCHAR NOT NULL,      -- candidate | reviewed | rejected | confirmed
+    evidence            JSON,
+    created_at          TIMESTAMP NOT NULL
+);
+
+-- What was fetched, from where, when, and how many rows it produced.
+CREATE TABLE IF NOT EXISTS ingest_log (
+    source       VARCHAR NOT NULL,
+    key          VARCHAR NOT NULL,    -- station id, 'storm_events:1997', 'gazetteer:counties', ...
+    url          VARCHAR,
+    fetched_at   TIMESTAMP NOT NULL,
+    rows_loaded  BIGINT NOT NULL,
+    rows_dropped BIGINT NOT NULL,
+    note         VARCHAR,
+    PRIMARY KEY (source, key)
+);
+"""
+
+
+def utcnow() -> datetime:
+    """Naive UTC timestamp, the convention for every *_at column."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def connect(data_dir: Path | str = DEFAULT_DATA_DIR) -> duckdb.DuckDBPyConnection:
+    """Open (creating if needed) the store under data_dir and apply the schema."""
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(str(data_dir / DB_NAME))
+    # Strip the -- comments before splitting: a semicolon inside a comment
+    # would otherwise split a statement in half.
+    bare = re.sub(r"--[^\n]*", "", SCHEMA)
+    for statement in bare.split(";"):
+        if statement.strip():
+            con.execute(statement)
+    return con
+
+
+def raw_dir(data_dir: Path | str, *parts: str) -> Path:
+    """data_dir/raw/<parts...>, created. Raw downloads live here so any table
+    can be rebuilt without touching the network."""
+    p = Path(data_dir) / "raw"
+    for part in parts:
+        p = p / part
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def log_ingest(
+    con: duckdb.DuckDBPyConnection,
+    source: str,
+    key: str,
+    *,
+    url: str | None,
+    rows_loaded: int,
+    rows_dropped: int = 0,
+    note: str | None = None,
+) -> None:
+    con.execute(
+        "INSERT OR REPLACE INTO ingest_log VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [source, key, url, utcnow(), rows_loaded, rows_dropped, note],
+    )
+
+
+def table_counts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    names = [
+        r[0]
+        for r in con.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'main' ORDER BY table_name"
+        ).fetchall()
+    ]
+    return {n: con.execute(f'SELECT count(*) FROM "{n}"').fetchone()[0] for n in names}

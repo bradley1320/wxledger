@@ -17,6 +17,8 @@ dependencies = [
     "duckdb>=1.1",
     "polars>=1.0",
     "httpx>=0.27",
+    "numpy>=2.5.2",
+    "scipy>=1.18.1",
 ]
 
 # Heavy or platform-specific deps go here, NOT in dependencies, and are imported
