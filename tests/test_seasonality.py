@@ -133,7 +133,13 @@ def test_departure_window_reports_sign_and_centre():
     assert w["peak_doy"] == 100
     assert w["begin_doy"] < 100 < w["end_doy"]
     assert abs(w["centre_doy"] - 100) <= 1
-    w2 = seasonality.departure_window(-diff)
+    # A sharp deficit at 100 against an excess spread over three weeks: the
+    # deficit is the larger departure and must win. (-diff would be a tie,
+    # which departure_window resolves towards the excess on purpose.)
+    diff2 = seasonality.density(np.arange(240, 261), k) - seasonality.density(
+        np.array([100] * 50), k
+    )
+    w2 = seasonality.departure_window(diff2)
     assert w2["sign"] == "deficit"
     assert w2["peak_doy"] == 100
 
