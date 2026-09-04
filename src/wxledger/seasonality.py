@@ -185,8 +185,16 @@ def departure_window(diff: np.ndarray) -> dict[str, Any]:
     has them somewhere else, and the deficit may be the sharper feature.
     """
     n = diff.size
-    peak = int(np.abs(diff).argmax())
-    sign = 1 if diff[peak] >= 0 else -1
+    pos, neg = int(diff.argmax()), int(diff.argmin())
+    # Prefer the excess when excess and deficit tie to within rounding. A pure
+    # shift of the season produces both with equal size; argmax over |diff|
+    # then picks a side by floating-point noise, and the side differed between
+    # Windows and Linux in CI.
+    scale = max(abs(diff[pos]), abs(diff[neg]), 1e-300)
+    if diff[pos] >= -diff[neg] - 1e-9 * scale:
+        peak, sign = pos, 1
+    else:
+        peak, sign = neg, -1
     above = sign * diff > abs(diff[peak]) / 2
     lo = hi = peak
     while above[(lo - 1) % n] and hi - lo < n - 1:
