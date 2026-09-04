@@ -1,0 +1,87 @@
+name: Dependabot auto-merge
+
+# The free replacement for the auto-merge feature GitHub gates behind Pro on
+# private repos. Verified on this account: PATCHing allow_auto_merge=true on a
+# free private repo silently reads back false, and both branch protection and
+# rulesets return 403 "Upgrade to GitHub Pro or make this repository public".
+#
+# So instead of asking GitHub to merge when checks pass, we watch CI finish and
+# merge ourselves. CI is the gate -- a bump that breaks the build fails here and
+# stays open for a human.
+#
+# workflow_run (not pull_request) is deliberate: Dependabot's own token is
+# read-only, so a pull_request-triggered job cannot merge. workflow_run executes
+# in the base repo's context with a writable token, which is why the actor check
+# below matters -- it must never act on a PR that is not Dependabot's.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only Dependabot, only after a green CI run, only on a PR.
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    steps:
+      - name: Find the pull request this run belongs to
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          num=$(gh api "repos/${{ github.repository }}/commits/$HEAD_SHA/pulls" \
+                  --jq '[.[] | select(.state=="open")][0].number')
+          if [ -z "$num" ] || [ "$num" = "null" ]; then
+            echo "no open PR for $HEAD_SHA; nothing to do"
+            echo "found=" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=$num" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Re-verify the author server-side
+        id: check
+        if: steps.pr.outputs.found != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Do not trust the event payload alone for an authorisation decision.
+          author=$(gh api "repos/${{ github.repository }}/pulls/${{ steps.pr.outputs.found }}" \
+                     --jq '.user.login')
+          echo "author=$author"
+          if [ "$author" != "dependabot[bot]" ]; then
+            echo "refusing: PR author is $author, not dependabot[bot]"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ steps.pr.outputs.found }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # Squash + delete branch, matching the house convention. Majors are
+          # included on purpose: CI is the real signal, and a bump that breaks
+          # the build fails CI and stays open. To exclude them, gate on the PR
+          # title not matching "from X to Y" where the major differs.
+          #
+          # --match-head-commit pins the merge to the commit CI actually
+          # tested; if the branch moved since, GitHub answers 409, this run
+          # fails, and the push that moved it triggers its own CI run.
+          # -R is required: this job has no checkout, so gh has no git remote
+          # to infer the repo from.
+          gh pr merge "$PR_NUM" -R "${{ github.repository }}" \
+            --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          echo "merged #$PR_NUM"

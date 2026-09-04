@@ -1,0 +1,34 @@
+# --- secrets ---------------------------------------------------------------
+# .env.* catches .env.bak / .env.local / .env.save, which a bare `.env` misses.
+.env
+.env.*
+!.env.example
+
+# --- python ----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# --- scratch ---------------------------------------------------------------
+# The `_` prefix is already the convention for throwaway files; this is what
+# stops them being committed, which is how `_tmp_bt.txt` ends up in a repo.
+# Root-anchored on purpose: an unanchored `_*/` also swallows private
+# subpackages like src/pkg/_internal/, which then import fine locally and
+# fail CI's clean-room import.
+/_*/
+**/_*.txt
+out/*
+!out/.gitkeep
+
+# --- data ------------------------------------------------------------------
+# Local cache of fetched NOAA files and the DuckDB store. Rebuildable from the
+# sources and tens of GB once nationwide, so never tracked.
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet

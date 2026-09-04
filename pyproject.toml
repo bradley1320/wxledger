@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wxledger"
+version = "0.1.0"
+description = "Nationwide weather event log and anomaly scanner. Ingests NOAA station history and storm reports, finds what's unusual."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+authors = [{ name = "bradley1320" }]
+dependencies = [
+    # The store. DuckDB works out of core, which is what lets a nationwide
+    # GHCN load (~2 billion daily rows) fit a 32 GB machine. polars for
+    # frames, never pandas; tests/test_import_surface.py enforces that.
+    "duckdb>=1.1",
+    "polars>=1.0",
+    "httpx>=0.27",
+]
+
+# Heavy or platform-specific deps go here, NOT in dependencies, and are imported
+# inside the function that needs them. tests/test_import_surface.py enforces it.
+[project.optional-dependencies]
+# Standard climate indices (frost days, heat waves, growing season). Drags in
+# xarray, pandas, numba and dask, so it stays out of the core import.
+climate = ["xclim>=0.50"]
+# Matrix profile for motif and discord discovery. Drags in numba, the slowest
+# import in the stack, which is why it is an extra.
+motifs = ["stumpy>=1.13"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[project.scripts]
+wxledger = "wxledger.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wxledger"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+# NOTE: no coverage threshold on purpose. Declaring fail_under while CI never
+# passes --cov is a gate that has never once executed.

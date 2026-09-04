@@ -1,0 +1,73 @@
+name: CI
+
+# push-to-main plus PRs. NOT `branches: ["*"]` with a pull_request trigger --
+# that double-bills every branch that has a PR open.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: true
+
+      # --locked fails if uv.lock is stale against pyproject: someone ran
+      # `uv add` and forgot to commit the lock, so CI would quietly test a
+      # different dependency set than the one that gets shipped.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # ruff check: unused imports and undefined names that only blow up on a
+      # code path the tests never reach. format --check: catches drift between
+      # the ruff pinned in .pre-commit-config.yaml and the one in uv.lock.
+      - name: Lint
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+
+      # Includes tests/test_import_surface.py, which imports the package in a
+      # fresh interpreter and fails if it drags in pandas, xclim, stumpy or numba.
+      - name: Test
+        run: uv run pytest -q
+
+      # The one thing a laptop structurally cannot tell you: whether the
+      # dependency manifest is complete. Catches a module growing a top-level
+      # import of something only present in the dev machine's global packages --
+      # the failure an agent introduces most often when refactoring.
+      - name: Clean-room import
+        run: uv run python -c "import wxledger; print('core import OK')"
+
+      # Hand-rolled rather than a third-party action: needs no token, and a
+      # floating action ref holding the workflow token is a supply-chain hole.
+      # Ends in exit 1 -- a scan that cannot fail is decoration.
+      - name: Secrets scan
+        run: |
+          # Case-insensitive, quote optional, keyword may carry a suffix
+          # (AWS_SECRET_ACCESS_KEY=...), plus the fixed prefixes of GitHub,
+          # OpenAI-style, AWS and Slack tokens. Only this file is excluded,
+          # because the pattern would match itself.
+          if git grep -niIE '(api[_-]?key|secret|token|password)[A-Za-z0-9_-]*[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9_/+-]{16,}|(ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{20,}' \
+             -- ':!*.lock' ':!.github/workflows/ci.yml'; then
+            echo "::error::possible hardcoded credential"
+            exit 1
+          fi
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "::error::.env is tracked"; exit 1
+          fi
+          echo "no tracked secrets"
