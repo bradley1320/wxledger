@@ -37,6 +37,12 @@ MIN_T = 4.0  # annual differences are mildly autocorrelated; 4 is deliberately s
 MIN_SEGMENT = 5  # years on each side of a candidate break
 MIN_DAYS_PER_YEAR = 200  # fewer and the annual mean difference is seasonally biased
 MAX_BREAKS = 3
+# Jump at the boundary must be at least this fraction of the segment-mean
+# shift to count as a step. Fort Smith airport's TMAX rises 1.5 C against the
+# coop median between 1996 and 2010 with no year-to-year jump anywhere: that
+# is the reference network converting to MMTS at different times (or slow
+# airport warming), not an event at the airport, and it is recorded as drift.
+MIN_SHARPNESS = 0.5
 SOURCE = "homogeneity"
 
 
@@ -48,6 +54,7 @@ class Break:
     shift: float  # after minus before, in the element's unit
     score: float  # t statistic of the shift
     ref_stations: list[str]
+    kind: str = "step"  # 'step' | 'drift'
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -57,6 +64,7 @@ class Break:
             "shift": round(self.shift, 2),
             "score": round(self.score, 1),
             "ref_stations": list(self.ref_stations),
+            "kind": self.kind,
         }
 
 
@@ -64,11 +72,16 @@ class Break:
 
 
 def best_split(
-    values: np.ndarray, *, min_segment: int = MIN_SEGMENT
+    values: np.ndarray, *, min_segment: int = MIN_SEGMENT, min_shift: float = 0.0
 ) -> tuple[int, float, float] | None:
-    """Index, shift and t statistic of the largest two-segment mean shift in
-    values, or None when the series is too short. The split index is the
-    first element of the second segment."""
+    """Index, shift and t statistic of the most significant two-segment mean
+    shift in values among splits whose shift is at least min_shift, or None.
+    The split index is the first element of the second segment.
+
+    The size filter is applied before choosing, not after: a century-long
+    series often has a tiny but highly significant split somewhere, and
+    choosing by t alone then rejecting on size would hide a sharper, larger
+    step elsewhere (Subiaco 2001 went unseen that way)."""
     n = values.size
     if n < 2 * min_segment:
         return None
@@ -76,6 +89,8 @@ def best_split(
     for i in range(min_segment, n - min_segment + 1):
         a, b = values[:i], values[i:]
         shift = float(b.mean() - a.mean())
+        if abs(shift) < min_shift:
+            continue
         resid = np.concatenate([a - a.mean(), b - b.mean()])
         sd = float(resid.std(ddof=2)) if n > 2 else 0.0
         if sd <= 0:
@@ -87,6 +102,19 @@ def best_split(
     return best
 
 
+def sharpness(values: np.ndarray, i: int, *, edge: int = 3) -> float:
+    """Jump across the split, mean of the first `edge` values after over the
+    mean of the last `edge` before, as a fraction of the segment-mean shift.
+    Near 1 for a true step; small for a drift, where the segment means differ
+    because the series slopes, not because it jumps."""
+    a, b = values[:i], values[i:]
+    shift = b.mean() - a.mean()
+    if shift == 0:
+        return 0.0
+    jump = b[:edge].mean() - a[-edge:].mean()
+    return float(jump / shift)
+
+
 def scan_breaks(
     years: np.ndarray,
     values: np.ndarray,
@@ -95,21 +123,24 @@ def scan_breaks(
     min_t: float = MIN_T,
     min_segment: int = MIN_SEGMENT,
     max_breaks: int = MAX_BREAKS,
-) -> list[tuple[int, float, float]]:
-    """Binary segmentation: (break_year, shift, t) for every accepted break,
-    sorted by year. Years may have gaps; the test runs on the values present."""
-    found: list[tuple[int, float, float]] = []
+    min_sharpness: float = MIN_SHARPNESS,
+) -> list[tuple[int, float, float, str]]:
+    """Binary segmentation: (break_year, shift, t, kind) for every accepted
+    change, sorted by year, kind 'step' or 'drift'. Years may have gaps; the
+    test runs on the values present."""
+    found: list[tuple[int, float, float, str]] = []
 
     def recurse(lo: int, hi: int, depth: int) -> None:
         if depth >= max_breaks:
             return
-        split = best_split(values[lo:hi], min_segment=min_segment)
+        split = best_split(values[lo:hi], min_segment=min_segment, min_shift=min_shift)
         if split is None:
             return
         i, shift, t = split
-        if abs(shift) < min_shift or abs(t) < min_t:
+        if abs(t) < min_t:
             return
-        found.append((int(years[lo + i]), shift, t))
+        kind = "step" if sharpness(values[lo:hi], i) >= min_sharpness else "drift"
+        found.append((int(years[lo + i]), shift, t, kind))
         recurse(lo, lo + i, depth + 1)
         recurse(lo + i, hi, depth + 1)
 
@@ -126,11 +157,20 @@ def reference_stations(
     candidates: list[str],
     element: str,
     *,
-    k: int = 3,
-    min_overlap_years: int = 20,
+    k: int = 12,
+    min_overlap_years: int = 10,
 ) -> list[str]:
     """The k nearest candidates that share at least min_overlap_years of the
-    element with the station. Distance is haversine on the stations table."""
+    element with the station. Distance is haversine on the stations table.
+
+    Twelve, not three: references open and close at different times, and the
+    per-day median needs at least three present, preferably many more, to stay
+    blind to one reference's own step. With the three nearest, Ozark's
+    post-1985 years had a single reference left and its 1984 break went unseen;
+    with six, Fort Smith airport's post-2001 references were three stations of
+    which two were themselves stepping down, so the airport appeared to step
+    up. The low overlap bar lets stations that opened late or closed early
+    serve for the years they do cover."""
     others = [c for c in candidates if c != station_id]
     if not others:
         return []
@@ -174,11 +214,12 @@ def annual_differences(
     min_days: int = MIN_DAYS_PER_YEAR,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Years and annual mean of (station minus median of references) over the
-    days on which the station and at least two references (or all, if fewer)
-    reported. The median keeps one reference's own step from leaking in."""
+    days on which the station and at least three references (or all, if fewer)
+    reported. The median of three or more keeps one reference's own step from
+    leaking in; a median of two is a mean and does not."""
     if not refs:
         return np.array([], dtype=int), np.array([], dtype=float)
-    need = min(2, len(refs))
+    need = min(3, len(refs))
     ph = ", ".join("?" for _ in refs)
     rows = con.execute(
         f"""
@@ -213,8 +254,8 @@ def screen_station(
     if years.size < 2 * MIN_SEGMENT:
         return [], refs
     return [
-        Break(station_id, element, year, shift, t, refs)
-        for year, shift, t in scan_breaks(years, diffs)
+        Break(station_id, element, year, shift, t, refs, kind)
+        for year, shift, t, kind in scan_breaks(years, diffs)
     ], refs
 
 
@@ -241,8 +282,8 @@ def ensure_breaks(
             now = utcnow()
             for b in breaks:
                 con.execute(
-                    "INSERT OR REPLACE INTO station_breaks VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [sid, element, b.break_year, b.shift, b.score, ",".join(refs), now],
+                    "INSERT OR REPLACE INTO station_breaks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [sid, element, b.break_year, b.shift, b.score, ",".join(refs), now, b.kind],
                 )
             log_ingest(
                 con,
@@ -256,23 +297,31 @@ def ensure_breaks(
         return 0
     ph = ", ".join("?" for _ in stations)
     return con.execute(
-        f"SELECT count(*) FROM station_breaks WHERE station_id IN ({ph})", stations
+        f"SELECT count(*) FROM station_breaks WHERE kind = 'step' AND station_id IN ({ph})",
+        stations,
     ).fetchone()[0]
 
 
 def breaks_for(
-    con: duckdb.DuckDBPyConnection, station_id: str, element: str | None = None
+    con: duckdb.DuckDBPyConnection,
+    station_id: str,
+    element: str | None = None,
+    *,
+    kinds: tuple[str, ...] = ("step",),
 ) -> list[dict[str, Any]]:
-    """Cached breaks for a station, oldest first. Detectors call this; they do
-    not run the screen themselves."""
+    """Cached breaks for a station, oldest first. Steps only by default: a
+    drift is ambiguous (the station, or its references) and detectors must not
+    tag findings on it. Detectors call this; they do not run the screen."""
     sql = (
-        "SELECT station_id, element, break_year, shift, score, ref_stations "
+        "SELECT station_id, element, break_year, shift, score, ref_stations, kind "
         "FROM station_breaks WHERE station_id = ?"
     )
     params: list[Any] = [station_id]
     if element is not None:
         sql += " AND element = ?"
         params.append(element)
+    sql += " AND kind IN (" + ", ".join("?" for _ in kinds) + ")"
+    params.extend(kinds)
     rows = con.execute(sql + " ORDER BY break_year", params).fetchall()
     return [
         {
@@ -282,6 +331,7 @@ def breaks_for(
             "shift": r[3],
             "score": r[4],
             "ref_stations": r[5].split(",") if r[5] else [],
+            "kind": r[6],
         }
         for r in rows
     ]

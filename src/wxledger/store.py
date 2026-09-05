@@ -152,6 +152,10 @@ CREATE TABLE IF NOT EXISTS station_breaks (
     computed_at  TIMESTAMP NOT NULL,
     PRIMARY KEY (station_id, element, break_year)
 );
+-- 'step' is a sharp change the detectors treat as a break; 'drift' is a slow
+-- relative change (urban warming, or the reference network's own instrument
+-- transitions) recorded for the report but not used to tag findings.
+ALTER TABLE station_breaks ADD COLUMN IF NOT EXISTS kind VARCHAR DEFAULT 'step';
 
 -- The candidate ledger. Detectors write here; the review layer changes status.
 CREATE TABLE IF NOT EXISTS findings (
