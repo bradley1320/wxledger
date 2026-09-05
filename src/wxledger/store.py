@@ -15,11 +15,14 @@ Idempotency rules, so any fetch can be re-run:
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+
+HAVE_SYSCONF = hasattr(os, "sysconf") and "SC_PHYS_PAGES" in getattr(os, "sysconf_names", {})
 
 DEFAULT_DATA_DIR = Path("data")
 DB_NAME = "wxledger.duckdb"
@@ -197,11 +200,67 @@ def utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def connect(data_dir: Path | str = DEFAULT_DATA_DIR) -> duckdb.DuckDBPyConnection:
-    """Open (creating if needed) the store under data_dir and apply the schema."""
+def memory_limit() -> str:
+    """How much RAM DuckDB may hold before it spills to disk.
+
+    DuckDB's own default is 80 percent of physical memory, which assumes it is
+    the only thing running. It is not: a scan of Arkansas was killed by the OS
+    while a game held 7.8 GB and only 4.5 GB was free. Spilling is not a
+    failure mode here, it is the reason DuckDB was chosen, so the cap is
+    deliberately well under what the machine has. WXLEDGER_MEMORY_LIMIT
+    overrides it with any DuckDB size string ('2GB', '512MB').
+    """
+    override = os.environ.get("WXLEDGER_MEMORY_LIMIT")
+    if override:
+        return override
+    total_gb = (
+        (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9) if HAVE_SYSCONF else 0
+    )
+    if not total_gb:  # Windows and anything else without sysconf
+        try:
+            import ctypes
+
+            class _Status(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            st = _Status()
+            st.dwLength = ctypes.sizeof(_Status)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            total_gb = st.ullTotalPhys / 1e9
+        except Exception:  # unknown platform: pick a floor that works anywhere
+            total_gb = 8.0
+    return f"{max(1, int(total_gb * 0.25))}GB"
+
+
+def connect(
+    data_dir: Path | str = DEFAULT_DATA_DIR, *, read_only: bool = False
+) -> duckdb.DuckDBPyConnection:
+    """Open (creating if needed) the store under data_dir and apply the schema.
+
+    read_only opens without the write lock, so `status` and `report` can run
+    beside a scan; the schema is not applied on such a handle.
+    """
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+    if read_only:
+        con = duckdb.connect(str(data_dir / DB_NAME), read_only=True)
+        con.execute(f"SET memory_limit = '{memory_limit()}'")
+        return con
     con = duckdb.connect(str(data_dir / DB_NAME))
+    con.execute(f"SET memory_limit = '{memory_limit()}'")
+    # Spill beside the store rather than into the system temp dir, which on
+    # Windows is often on a smaller drive than the data.
+    con.execute(f"SET temp_directory = '{(data_dir / 'tmp').as_posix()}'")
     # Strip the -- comments before splitting: a semicolon inside a comment
     # would otherwise split a statement in half.
     bare = re.sub(r"--[^\n]*", "", SCHEMA)

@@ -333,7 +333,10 @@ def _run_read_only(args: argparse.Namespace, body) -> int:
     con = None
     if path.exists():
         try:
-            con = duckdb.connect(str(path), read_only=True)
+            # store.connect, not duckdb.connect: it also applies the memory
+            # cap, without which DuckDB reaches for 80 percent of physical RAM
+            # and the OS kills the process on a busy machine.
+            con = store.connect(args.data_dir, read_only=True)
         except duckdb.Error:
             con = None  # locked, or this process already holds a read-write handle
     if con is not None:
