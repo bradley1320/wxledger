@@ -44,6 +44,12 @@ MAX_BREAKS = 3
 # airport warming), not an event at the airport, and it is recorded as drift.
 MIN_SHARPNESS = 0.5
 SOURCE = "homogeneity"
+# Bump whenever a constant or the algorithm above changes. The cache key
+# carries it, so old results are recomputed instead of silently surviving a
+# change: after the reference pool went from 3 to 12 and the step/drift test
+# arrived, every cached row was still the old answer, and the Fort Smith
+# airport's slow drift stayed on file as a step that tagged a real finding.
+VERSION = 2
 
 
 @dataclass
@@ -269,7 +275,7 @@ def ensure_breaks(
     stations = list(dict.fromkeys(sel.stations))
     for sid in stations:
         for element in ELEMENTS:
-            key = f"{sid}:{element}"
+            key = f"v{VERSION}:{sid}:{element}"
             done = con.execute(
                 "SELECT 1 FROM ingest_log WHERE source = ? AND key = ?", [SOURCE, key]
             ).fetchone()
@@ -278,6 +284,10 @@ def ensure_breaks(
             breaks, refs = screen_station(con, sid, stations, element)
             con.execute(
                 "DELETE FROM station_breaks WHERE station_id = ? AND element = ?", [sid, element]
+            )
+            con.execute(
+                "DELETE FROM ingest_log WHERE source = ? AND key LIKE ?",
+                [SOURCE, f"%:{sid}:{element}"],
             )
             now = utcnow()
             for b in breaks:
