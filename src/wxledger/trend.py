@@ -37,6 +37,7 @@ CHANGEPOINT_BREAK_WINDOW = 2  # years between a step and a known break for them 
 SPLIT_YEAR = 1990
 MIN_SIDE_YEARS = 10  # composite years each side of SPLIT_YEAR, else the span is halved
 HALF_P = 0.1  # each spatial half must reach this MK p for 'confirmed'
+WINDOW_AGREEMENT = 2 / 3  # share of balanced windows that must share the sign
 WINDOW = 30  # first / last window for the descriptive means
 
 # name -> how the annual value is formed. 'min_days' is the day count a year
@@ -148,8 +149,20 @@ This matters more than it sounds. Over all 214 Arkansas stations the old
 whole-record composite ran 1888 to 2025 with the roster swinging between 4 and 138
 stations, so its year-to-year variance came from who was reporting rather than from
 the weather: Mann-Kendall returned p = 0.22 while 136 of 170 stations were
-individually rising. On the balanced panel the same data give p = 0.002, and every
-window from 1920 to 1960 agrees.
+individually rising. On the balanced panel the same data give p = 0.002.
+
+**Window sensitivity.** Every balanced window is a defensible choice and they do not
+agree, because multidecadal wet and dry regimes and the mid-century cool period are
+longer than a short window. On Arkansas nightly lows the composite slope runs from
++0.03 C per decade starting in 1900 to +0.24 starting in 1960, with p from 0.10 to
+3e-7 on the same stations; Oklahoma precipitation changes sign between a 1950 and a
+1990 start. So the detector evaluates every window, publishes the spread
+(`window_sensitivity`: the per-window rows, the share agreeing in sign with the
+primary, and the slope and p range), and requires two thirds of the windows to share
+the primary's sign before the title will name a direction. Arkansas frost days pass
+the station coherence test and fail this one (27 of 50 windows), and the title says
+so. A single window's p is still what enters the FDR step; the spread is what tells
+a reader how much to trust it.
 
 Within the window each station's values are standardized against its own mean and
 standard deviation (for PRCP the ratio value / station mean as well), and the
@@ -559,6 +572,70 @@ def _balanced_window(
     return (best[1], best[2]) if best else None
 
 
+def _window_sensitivity(
+    members: list[dict[str, Any]],
+    *,
+    min_stations: int,
+    min_years: int,
+    min_coverage: float = 0.9,
+) -> dict[str, Any]:
+    """How much the answer depends on where the window starts.
+
+    Every balanced window is a defensible choice, and they do not agree. On
+    Arkansas nightly lows the composite slope runs from +0.03 C per decade
+    starting in 1900 to +0.24 starting in 1960, with Mann-Kendall p from 0.10
+    to 3e-7 on the same stations; Oklahoma precipitation even changes sign
+    between a 1950 and a 1990 start, because multidecadal wet and dry regimes
+    are longer than a short window. Reporting one window's p alone is
+    overconfident, so every window is evaluated and the spread is published.
+
+    Returns the per-window rows, the share agreeing in sign with the
+    largest-panel window, and the slope and p range.
+    """
+    if not members:
+        return {}
+    hi = max(int(m["years"].max()) for m in members)
+    starts = sorted({int(m["years"].min()) for m in members})
+    rows: list[dict[str, Any]] = []
+    for lo in starts:
+        span = hi - lo + 1
+        if span < min_years:
+            continue
+        kept = _restrict(members, lo, hi, min_coverage=min_coverage)
+        if len(kept) < min_stations:
+            continue
+        z = [(m["years"], (m["values"] - m["stats"]["mean"]) / m["stats"]["sd"]) for m in kept]
+        cy, cz, _ = _composite(z, min_stations=min_stations)
+        if cy.size < min_years:
+            continue
+        rows.append(
+            {
+                "window": [lo, hi],
+                "stations": len(kept),
+                "years": int(cy.size),
+                "slope_per_decade": _num(_slope_per_decade(cy, cz), 4),
+                "mk_p": _pv(_mk_p(cy, cz)),
+            }
+        )
+    if not rows:
+        return {}
+    primary = max(rows, key=lambda r: r["stations"] * (r["window"][1] - r["window"][0] + 1))
+    ref = _sign(primary["slope_per_decade"] or 0.0)
+    same = sum(1 for r in rows if _sign(r["slope_per_decade"] or 0.0) == ref and ref != 0)
+    slopes = [r["slope_per_decade"] for r in rows if r["slope_per_decade"] is not None]
+    ps = [r["mk_p"] for r in rows if r["mk_p"] is not None]
+    return {
+        "n_windows": len(rows),
+        "same_sign": same,
+        "share_same_sign": round(same / len(rows), 2),
+        "slope_min": min(slopes) if slopes else None,
+        "slope_max": max(slopes) if slopes else None,
+        "p_min": min(ps) if ps else None,
+        "p_max": max(ps) if ps else None,
+        "windows": rows,
+    }
+
+
 def _restrict(
     members: list[dict[str, Any]], lo: int, hi: int, *, min_coverage: float = 0.9
 ) -> list[dict[str, Any]]:
@@ -755,7 +832,13 @@ def _regional_finding(
     # Dividing by the balanced-panel members instead let 5 of 16 stations pass
     # a majority test against a denominator of 3, and the title then claimed a
     # rise that most of the area's stations did not show.
-    coherent = sign != 0 and agree * 2 > len(all_members)
+    station_coherent = sign != 0 and agree * 2 > len(all_members)
+    # A direction that only holds for some start years is not a direction. Two
+    # thirds is the bar; Oklahoma precipitation, which is positive from a 1950
+    # start and negative from a 1990 one, is what this is for.
+    sens = _window_sensitivity(all_members, min_stations=MIN_STATIONS, min_years=min_years)
+    window_coherent = sens.get("share_same_sign", 1.0) >= WINDOW_AGREEMENT
+    coherent = station_coherent and window_coherent
 
     ordered = sorted(range(len(members)), key=lambda i: members[i]["station_id"])
     half_a = _half([z_members[i] for i in ordered[0::2]], min_years=min_years)
@@ -825,6 +908,7 @@ def _regional_finding(
         "n_stations": len(all_members),
         "n_composite_stations": len(members),
         "composite_window": [int(window[0]), int(window[1])],
+        "window_sensitivity": sens,
         "agree": int(agree),
         "disagree": int(disagree),
         "coherent": bool(coherent),

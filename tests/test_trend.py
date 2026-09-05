@@ -468,3 +468,57 @@ def test_a_minority_of_agreeing_stations_does_not_claim_a_direction(tmp_path):
     assert ev["coherent"] is False
     assert "no coherent trend" in reg.title, reg.title
     assert "rose" not in reg.title and "fell" not in reg.title
+
+
+def test_a_direction_that_depends_on_the_start_year_is_not_claimed(tmp_path):
+    """Window sensitivity: a series that rises over its whole span but falls
+    over its recent decades must not be titled as a rise.
+
+    Oklahoma precipitation does exactly this: positive from a 1950 start,
+    negative from a 1990 one. Here every station rises to 1990 and falls after,
+    so the windows disagree and the title has to drop the verb.
+    """
+    con = store.connect(tmp_path)
+    dates = pl.date_range(dt.date(1930, 1, 1), dt.date(2019, 12, 31), "1d", eager=True)
+    n = dates.len()
+    year = dates.dt.year().to_numpy()
+    shared = np.random.default_rng(21)
+    wet = shared.random(n) < 0.3
+    # Rise to 1990, then fall: whole-span windows see a rise, recent ones a fall.
+    factor = np.where(year <= 1990, 1.0 + (year - 1930) * 0.008, 1.48 - (year - 1990) * 0.012)
+    base = np.where(wet, shared.exponential(8.0, n), 0.0) * factor
+    frames = []
+    for i in range(6):
+        own = np.random.default_rng(300 + i)
+        start = 1930 if i < 3 else 1960  # two families of start years
+        keep = year >= start
+        vals = base * np.clip(own.normal(1.0, 0.12, n), 0.0, None)
+        con.execute(
+            "INSERT OR REPLACE INTO stations VALUES "
+            "(?, 35.0, -94.0, NULL, 'XX', ?, NULL, NULL, NULL)",
+            [f"W{i}", f"W{i}"],
+        )
+        frames.append(
+            pl.DataFrame(
+                {"date": dates.filter(keep), "value": np.round(vals[keep], 1)}
+            ).with_columns(
+                pl.lit(f"W{i}").alias("station_id"),
+                pl.lit("PRCP").alias("element"),
+                pl.lit("mm").alias("unit"),
+            )
+        )
+    csv = tmp_path / "windows.csv"
+    pl.concat(frames).select("station_id", "date", "element", "value", "unit").write_csv(csv)
+    con.execute(
+        "INSERT INTO daily_obs SELECT station_id, date, element, value, unit, NULL, NULL "
+        f"FROM read_csv('{csv.as_posix()}', header=true)"
+    )
+    sel = SimpleNamespace(stations=[f"W{i}" for i in range(6)], area=SimpleNamespace(label=AREA))
+    reg = _regional(trend.run(con, sel, min_years=30), "prcp_total")
+    assert reg is not None
+    sens = reg.evidence["window_sensitivity"]
+    assert sens["n_windows"] >= 2
+    assert sens["slope_min"] < 0 < sens["slope_max"], sens
+    assert sens["share_same_sign"] < 2 / 3, sens["share_same_sign"]
+    assert reg.evidence["coherent"] is False
+    assert "no coherent trend" in reg.title, reg.title
