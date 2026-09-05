@@ -17,19 +17,35 @@ believes it.*
   report 124 KB (was 1.3 MB). Scan 47 s. 196 tests, CI green.
 
 ## What survived, and what did not
-- **Precipitation is up.** Annual precipitation rose about 13 percent (1990
-  onward against before) across 28 stations, 27 of which agree on the sign;
-  q 0.013, holdout confirmed. One-inch rain days rose too, q 0.021. This is
-  the finding the first ledger could not report at all.
-- **Record highs beat record lows.** Fort Smith airport 69 to 13 in 2017 to
-  2026 (q under 0.001, no station break). Pooled over the three stations with
-  no suspected break, 152 to 57, q 0.002. Five more stations show the same
-  sign but carry a suspected station change and are tagged, not counted.
-- **Every seasonality finding collapsed.** Nothing reaches q 0.05, against 16
-  in the first run. "Hail in Crawford peaks 16 days earlier" became "calendar
-  matches its neighbours within 200 km" at q 0.97 once the baseline was a
-  neighbour ring and the sample was storm days rather than storm reports.
-  One holdout is confirmed, against 49 of 60 under the old sign-only rule.
+*Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
+Several claims from before it did not survive; they are listed so the change is
+visible rather than quietly overwritten.*
+
+- **Nights are warming, and it is the most durable result here.** Arkansas annual
+  mean daily low rose 0.2 C per decade, q 0.003, 44 of 50 start-year windows
+  agreeing, holdout confirmed. Van Buren agrees at q 0.003 with 8 of 8 windows.
+  This has now survived a wrong composite window, an anti-conservative bootstrap,
+  a coherence-denominator bug and a full recalibration.
+- **Precipitation is up locally but not provably statewide.** Van Buren annual
+  precipitation rose about 17 percent (1990 onward against before), q 0.019, 27 of
+  28 stations agreeing; 1-inch rain days rose 0.7 per decade, q 0.019; frost days
+  fell 2.1 per decade, q 0.029. Statewide Arkansas lands at q 0.0525 for both
+  precipitation and 1-inch rain days: all 60 of 60 windows agree on the direction,
+  so the sign is solid, but the significance was resting on the bootstrap the audit
+  corrected. Oklahoma reaches nothing significant on trend at all, though 59 of 64
+  windows agree precipitation is rising there too.
+- **One county-level storm-timing finding is real.** Woodruff County, Arkansas gets
+  fewer flood days than its neighbours within 200 km in early April, q 0.010,
+  holdout confirmed. It was suppressed until the audit: the title gate required
+  q <= 0.05, but at 2000 permutations the p floor capped the best attainable q at
+  0.054 over 216 tests, so no seasonality finding could ever be named.
+- **Everything else in seasonality is nothing.** 227 Oklahoma tests and 216
+  Arkansas tests produce one named finding between them. A power probe confirms the
+  detector finds a planted 15-day shift reliably, so this is an answer, not a
+  failure to look.
+- **Daytime highs and 100 F days show no coherent direction anywhere.** Nights warm
+  while afternoons do not, which is the documented Southeast warming hole, reached
+  from raw station files without being told to look for it.
 
 ## What's next
 1. Review the second ledger. It is smaller and the obvious artifacts are gone,

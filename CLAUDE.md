@@ -44,10 +44,13 @@ adherence measurably drops.
   2022) and keys Puerto Rico as 72 where Storm Events uses 99. CT events land
   in event_counties with no matching county row; PR events get state NULL.
   Fix in area.ensure_gazetteer when either place matters.
-- **Retired NWS zones map to nothing.** 12 to 20 percent of zone-type events
-  nationally (CA, AK, NM, WY, OR, UT, MT) name zones absent from the current
-  correlation file. Near zero for Arkansas. A CZ_NAME match against county
-  names would recover many; add via='zone_name' if that is built.
+- **Retired NWS zones map to nothing, and Arkansas is the worst case here.**
+  Eleven AR zones were retired before either cached correlation file, losing
+  1,416 zone-type rows (1996 to 2021) that reached no county at all; eleven
+  counties showed no drought and no heat rows while the data held them. The
+  CZ_NAME fallback is built and records via='zone_name', and unmapped rows are
+  now counted into ingest_log rows_dropped, so the loss can never be silent
+  again. `via` carries four values, not two.
 - **GHCN inventory years are a span, not a count.** last_year minus first_year
   counts gaps as coverage: 1900 to 1910 plus 2000 to 2026 reads as 127 years.
   The area resolver uses the span to pick stations; detectors recheck on the
