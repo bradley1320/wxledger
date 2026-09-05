@@ -41,6 +41,44 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-04: **Station homogeneity screen before trusting a step.** The
+  first review found the strongest records finding (Ozark 101 lows to 6
+  highs, 1985 to 1994) was a 2 C TMIN step after a nine-month gap in 1984,
+  Drake Field's 110 to 21 was a 1 C TMAX step around 2020, and Subiaco 2001,
+  Sallisaw 2009 to 2014, Wister 2015 and Webbers Falls 2002 all carry steps
+  against their neighbours. `homogeneity.py` compares each station with its
+  nearest long-record neighbours and writes `station_breaks`; findings whose
+  window straddles a break are tagged, not counted. Rejected relying on the
+  Fort Smith caveat text alone.
+- 2026-09-04: **Seasonality baseline is a neighbour ring, on distinct storm
+  days.** Other counties whose centroid lies within 200 km, limited to the
+  states already loaded, and events collapsed to one row per county and day.
+  Rejected the pooled two-state baseline: Oklahoma supplied 69 percent of it
+  and its later hail season made every Arkansas county "peak earlier".
+  Rejected raw rows: one Sebastian County flood logged eleven times produced a
+  q of 0.0075.
+- 2026-09-04: **Seasonality holdout is sign agreement plus a second-half
+  permutation p below 0.1.** Rejected sign-only: it agrees under the null half
+  the time, and 78 percent of findings with q above 0.1 were "confirmed".
+- 2026-09-04: **Records are tested on episodes, not days.** Consecutive record
+  days from one spell count once in the binomial; day counts stay as the
+  effect size. The years-before-candidate count must reach the minimum, not
+  the total years on the date. One pooled regional finding per window with a
+  season split; a station whose window ended more than five years before the
+  area's latest year is descriptive only. Rejected per-station tests for
+  closed stations: they reproduce the regional decade curve.
+- 2026-09-04: **Anomaly lead events pass a neighbour-gap screen** (5 C against
+  at least three stations the same day), multi-day return periods count
+  distinct years, ranking is by return period then absolute anomaly, and the
+  absolute extremes are listed beside the standardized ones. Rejected z-only
+  ranking: "coldest days" came out as rainy July afternoons.
+- 2026-09-04: **New trend detector.** Annual precipitation, mean temperature
+  and threshold-day counts with Theil-Sen slope, Mann-Kendall p, a two-segment
+  changepoint and a neighbour-coherence count. The area is about 19 percent
+  wetter since 1990 at four stations and the ledger could not say so.
+- 2026-09-04: **Report renders per detector; the summary lists tested findings
+  only.** Rejected the generic JSON walker: 64 percent of 1.3 MB was 420
+  identical anomaly blocks.
 - 2026-09-04: **DuckDB reads the raw gz files directly; no Parquet
   intermediate.** The plan said Parquet partitioned by station and year.
   DuckDB's read_csv takes the .csv.gz straight from the cache, so a second

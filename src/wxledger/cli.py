@@ -22,7 +22,7 @@ import argparse
 import sys
 
 PROG = "wxledger"
-DETECTORS = ("records", "anomaly", "seasonality")
+DETECTORS = ("records", "anomaly", "seasonality", "trend")
 NCEI_HOST = "ncei.noaa.gov"
 
 
@@ -117,7 +117,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 # calendar date and anomaly pools climatology per day of year; both accept the
 # same floor the area resolver used to pick stations, so a station that
 # qualified for fetch is not silently skipped at scan.
-_MIN_YEARS_KWARG = {"records": "min_years_per_date", "anomaly": "min_years"}
+_MIN_YEARS_KWARG = {"records": "min_years_per_date", "anomaly": "min_years", "trend": "min_years"}
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -133,6 +133,12 @@ def cmd_scan(args: argparse.Namespace) -> int:
         return 2
     sel = _resolve(con, args)
     print(f"{sel.area.label}: {len(sel.stations)} station(s), {len(sel.counties)} county(ies)")
+    # Station breaks first: records, anomaly and trend all read station_breaks
+    # to tag findings that straddle a suspected move or instrument change.
+    from wxledger import homogeneity
+
+    n_breaks = homogeneity.ensure_breaks(con, sel, min_years=args.min_years)
+    print(f"homogeneity: {n_breaks} suspected station break(s) on file for this area")
     for name in wanted:
         mod = importlib.import_module(f"wxledger.{name}")
         kwargs = {}

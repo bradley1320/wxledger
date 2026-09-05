@@ -32,7 +32,11 @@ class Finding:
     begin_date: date | None = None
     end_date: date | None = None
     n_tests: int | None = None
-    holdout: str = "n/a"  # 'confirmed' | 'unconfirmed' | 'n/a'
+    # 'confirmed' | 'unconfirmed' | 'n/a' | 'station-break'. The last means a
+    # suspected station change (see homogeneity.py) sits inside the period the
+    # finding compares across, so the number is right but the cause is likely
+    # the instrument, not the weather.
+    holdout: str = "n/a"
     evidence: dict[str, Any] = field(default_factory=dict)
 
     @property

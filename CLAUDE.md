@@ -80,6 +80,21 @@ adherence measurably drops.
   county line or the NWS office boundary. Carry the WFO on every event row so
   the review layer can check neighbors.
 
+- **A change of observation time looks like a station move.** Ozark switched
+  from afternoon to 07:00 readings across a nine-month gap in 1984 and its
+  TMIN stepped 2 C colder against every neighbour: the strongest finding in the
+  first ledger, and pure bookkeeping. Diagnose with TOBS: (TOBS - TMIN) /
+  (TMAX - TMIN) sits near 0.6 for afternoon observers and near 0.2 for morning
+  ones, and a morning observer's TMAX tracks the neighbours' previous day.
+- **Zone-type Storm Events rows are bookkeeping, not onsets.** Drought,
+  Excessive Heat, Winter Storm and the other zone types are one row per
+  forecast zone per episode or month, so a county's sample is a copy of its
+  neighbours' (Crawford and Franklin share 39 of 41 drought episodes). Never
+  run a county-versus-region test on them.
+- **Storm reports cluster; storm days do not.** 239 Crawford hail reports fall
+  on 137 days, 11 of them on 1999-03-05. Any test that treats reports as
+  independent draws finds significance that vanishes at one row per county-day.
+
 ### Code
 - **Never `.to_pandas()`, `.pl()`, or `.fetchall()` a nationwide table.**
   DuckDB is the store because it works out of core; pulling a whole table into

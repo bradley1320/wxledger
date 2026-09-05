@@ -138,6 +138,21 @@ CREATE TABLE IF NOT EXISTS event_counties (
     PRIMARY KEY (source, source_id, county_fips)
 );
 
+-- Suspected station breaks (moves, instrument changes, observer changes)
+-- found by comparing a station with its nearest long-record neighbours. The
+-- first review showed three of the top four records findings were breaks,
+-- not weather; detectors consult this before trusting a step in one series.
+CREATE TABLE IF NOT EXISTS station_breaks (
+    station_id   VARCHAR NOT NULL,
+    element      VARCHAR NOT NULL,
+    break_year   INTEGER NOT NULL,   -- first year of the new regime
+    shift        DOUBLE  NOT NULL,   -- mean(after) - mean(before) of station minus references
+    score        DOUBLE,             -- shift / residual sd of the annual differences
+    ref_stations VARCHAR,            -- comma list of reference station ids
+    computed_at  TIMESTAMP NOT NULL,
+    PRIMARY KEY (station_id, element, break_year)
+);
+
 -- The candidate ledger. Detectors write here; the review layer changes status.
 CREATE TABLE IF NOT EXISTS findings (
     finding_id          VARCHAR PRIMARY KEY,   -- stable hash of detector|area|subject|title
