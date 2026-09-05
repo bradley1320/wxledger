@@ -135,13 +135,31 @@ over the first and last 30 complete years are given when the series has at least
 only: the stations share the same weather, so their tests are far from independent,
 and none of them enters the FDR step or carries a q-value.
 
-**Regional composite.** For each series every qualifying station's values are
-standardized against that station's own mean and standard deviation over its
-complete years (for PRCP series the ratio value / station mean is formed as well),
-and the standardized values are averaged across stations year by year, using only
-years with at least three stations and requiring at least `min_years` such years.
-The composite's Mann-Kendall p is the one p-value per series that enters the FDR
-step. The effect size is the composite's Theil-Sen slope per decade in natural
+**Regional composite, on a balanced panel.** The composite is not built over every
+station's whole record. First a window is chosen: for each candidate start year the
+detector counts the stations present for at least 90 percent of that window, and
+keeps the window with the most stations times years. The window is never chosen by
+the p-value it produces, which is how a scan manufactures findings. Only stations
+covering that window join the composite; the rest still contribute their own trend
+to the coherence count (`in_composite` marks which is which, `composite_window`
+gives the window, `n_composite_stations` the smaller count).
+
+This matters more than it sounds. Over all 214 Arkansas stations the old
+whole-record composite ran 1888 to 2025 with the roster swinging between 4 and 138
+stations, so its year-to-year variance came from who was reporting rather than from
+the weather: Mann-Kendall returned p = 0.22 while 136 of 170 stations were
+individually rising. On the balanced panel the same data give p = 0.002, and every
+window from 1920 to 1960 agrees.
+
+Within the window each station's values are standardized against its own mean and
+standard deviation (for PRCP the ratio value / station mean as well), and the
+values are averaged across stations year by year, using only years with at least
+three stations. The p-value is a circular block bootstrap: blocks of five
+consecutive years are resampled to build a null with the same short-range memory
+but no trend, because Mann-Kendall assumes independent years and wet regimes run
+for several. It is the more conservative of the two (0.007 against MK's 0.002 on
+the Arkansas precipitation composite) and it is the one p-value per series that
+enters the FDR step. The effect size is the composite's Theil-Sen slope per decade in natural
 units: for precipitation the median station mean times the slope of the ratio
 composite (mm per decade); for temperatures and day counts the mean station
 standard deviation times the slope of the standardized composite (degC or days per
@@ -502,6 +520,95 @@ def _composite(
     )
 
 
+def _balanced_window(
+    members: list[dict[str, Any]], *, min_coverage: float = 0.9, min_stations: int, min_years: int
+) -> tuple[int, int] | None:
+    """The window [lo, hi] carrying the most information, counting only
+    stations present for at least min_coverage of it.
+
+    Why this exists: the composite used to run over every station's whole
+    span. Across Arkansas that is 1888 to 2025 with the roster swinging from 4
+    stations to 138, so the composite's year-to-year variance came from who
+    was reporting rather than from the weather, and Mann-Kendall returned
+    p = 0.22 while 136 of 170 stations were individually rising. On a balanced
+    panel the same data give p = 0.002.
+
+    The window is chosen by stations times years, never by the p-value it
+    produces: picking the window that looks most significant is how a scan
+    manufactures findings. On Arkansas precipitation this rule lands on
+    1950-2025, and every window from 1920 to 1960 agrees anyway.
+    """
+    if not members:
+        return None
+    hi = max(int(m["years"].max()) for m in members)
+    best: tuple[int, int, int] | None = None  # (score, lo, hi)
+    for lo in sorted({int(m["years"].min()) for m in members}):
+        span = hi - lo + 1
+        if span < min_years:
+            continue
+        n = sum(
+            1
+            for m in members
+            if int(((m["years"] >= lo) & (m["years"] <= hi)).sum()) >= min_coverage * span
+        )
+        if n < min_stations:
+            continue
+        score = n * span
+        if best is None or score > best[0]:
+            best = (score, lo, hi)
+    return (best[1], best[2]) if best else None
+
+
+def _restrict(
+    members: list[dict[str, Any]], lo: int, hi: int, *, min_coverage: float = 0.9
+) -> list[dict[str, Any]]:
+    """Members present for at least min_coverage of [lo, hi], clipped to it and
+    re-standardized on the window so a station's mean is its window mean."""
+    span = hi - lo + 1
+    out = []
+    for m in members:
+        keep = (m["years"] >= lo) & (m["years"] <= hi)
+        if int(keep.sum()) < min_coverage * span:
+            continue
+        vals = m["values"][keep]
+        sd = float(vals.std(ddof=1)) if vals.size > 1 else 0.0
+        if sd <= 0:
+            continue
+        clipped = dict(m)
+        clipped["years"] = m["years"][keep]
+        clipped["values"] = vals
+        clipped["stats"] = dict(m["stats"], mean=float(vals.mean()), sd=sd)
+        out.append(clipped)
+    return out
+
+
+def _block_bootstrap_p(
+    years: np.ndarray, values: np.ndarray, *, block: int = 5, n_perm: int = 2000, seed: int = 0
+) -> float:
+    """Two-sided p for a non-zero Theil-Sen slope, from a circular block
+    resample of the series.
+
+    Mann-Kendall assumes independent years. Annual weather is not independent
+    (wet regimes run for years), so MK is anti-conservative here. Resampling
+    blocks of consecutive years keeps that short-range memory while destroying
+    the trend, which is the null we actually want to reject. On the Arkansas
+    precipitation composite MK says 0.002 and this says 0.007.
+    """
+    if years.size < 3 * block:
+        return float("nan")
+    obs = _slope_per_decade(years, values)
+    rng = np.random.default_rng(seed)
+    n = values.size
+    n_blocks = int(np.ceil(n / block))
+    hits = 0
+    for _ in range(n_perm):
+        starts = rng.integers(0, n, n_blocks)
+        idx = np.concatenate([(np.arange(s, s + block) % n) for s in starts])[:n]
+        if abs(_slope_per_decade(years, values[idx])) >= abs(obs):
+            hits += 1
+    return (1 + hits) / (n_perm + 1)
+
+
 def _pct_change(years: np.ndarray, ratio: np.ndarray) -> dict[str, Any] | None:
     """Mean ratio from SPLIT_YEAR onward against before, or the two halves of
     the span when the composite does not straddle SPLIT_YEAR by enough."""
@@ -528,10 +635,15 @@ def _pct_change(years: np.ndarray, ratio: np.ndarray) -> dict[str, Any] | None:
 
 
 def _half(members: list[tuple[np.ndarray, np.ndarray]], *, min_years: int) -> dict[str, Any]:
-    """Composite of one spatial half, with no floor on stations per year."""
+    """Composite of one spatial half, with no floor on stations per year.
+
+    A half of one station is not a spatial check: it asks whether that station
+    agrees with itself. Such a half reports no p, so the holdout cannot be
+    'confirmed' on it.
+    """
     y, v, _ = _composite(members, min_stations=1)
     out: dict[str, Any] = {"stations": len(members), "years": int(y.size), "p": None, "slope": None}
-    if y.size >= min_years:
+    if y.size >= min_years and len(members) >= 2:
         out["p"] = _mk_p(y, v)
         out["slope"] = _slope_per_decade(y, v)
     return out
@@ -547,6 +659,10 @@ def _title(
     coherent: bool = True,
 ) -> str:
     label = spec["label"][0].upper() + spec["label"][1:]
+    # n is every qualifying station in the area, which is also what `agree`
+    # counts. The composite is built on a balanced subset of them, and that
+    # smaller number belongs in the evidence, not in a sentence where it would
+    # read as the denominator of `agree`.
     tail = f"across {n} stations, {agree} agree"
     unit_word = _UNIT_WORD[spec["unit"]]
     if not coherent:
@@ -582,13 +698,25 @@ def _regional_finding(
     members = [m for m in members if m["stats"]["sd"] > 0]
     if len(members) < MIN_STATIONS:
         return None
+    # Balance the panel before compositing, and keep the full roster for the
+    # station-level coherence count: a station that is only half present still
+    # has an opinion about its own trend, it just cannot join the composite.
+    all_members = members
+    window = _balanced_window(members, min_stations=MIN_STATIONS, min_years=min_years)
+    if window is None:
+        return None
+    members = _restrict(members, *window)
+    if len(members) < MIN_STATIONS:
+        return None
     z_members = [
         (m["years"], (m["values"] - m["stats"]["mean"]) / m["stats"]["sd"]) for m in members
     ]
     cy, cz, cn = _composite(z_members, min_stations=MIN_STATIONS)
     if cy.size < min_years:
         return None
-    p = _mk_p(cy, cz)
+    p = _block_bootstrap_p(cy, cz)
+    if not np.isfinite(p):
+        p = _mk_p(cy, cz)
     z_slope = _slope_per_decade(cy, cz)
     pct = None
     if spec["element"] == "PRCP":
@@ -605,20 +733,29 @@ def _regional_finding(
     # Everything that qualifies the direction -- agree, the coherence rule, the
     # holdout -- is tested against the direction the finding publishes, which
     # for a PRCP series is the ratio composite's, not the standardized one's.
+    # Coherence counts every qualifying station in the area, not only the
+    # balanced-panel members: a short-record station still has its own trend,
+    # and excluding it would make a real signal look narrower than it is.
     sign = _sign(effect) or _sign(z_slope)
-    signs = [_trend_sign(m["stats"]) for m in members]
+    signs = [_trend_sign(m["stats"]) for m in all_members]
     agree = sum(1 for s in signs if sign != 0 and s == sign)
     disagree = sum(1 for s in signs if sign != 0 and s == -sign)
-    significant = sum(1 for m in members if m["stats"]["mk_p"] < 0.05)
+    significant = sum(1 for m in all_members if m["stats"]["mk_p"] < 0.05)
     significant_agree = sum(
-        1 for m, s in zip(members, signs, strict=True) if m["stats"]["mk_p"] < 0.05 and s == sign
+        1
+        for m, s in zip(all_members, signs, strict=True)
+        if m["stats"]["mk_p"] < 0.05 and s == sign
     )
-    median_slope = float(np.median([m["stats"]["slope_per_decade"] for m in members]))
+    median_slope = float(np.median([m["stats"]["slope_per_decade"] for m in all_members]))
     # Coherence, not significance: a composite whose own stations mostly point
     # the other way is a property of which stations were open when, not of the
     # weather (frost days in the first Van Buren run: composite +0.5 days per
     # decade, 8 of 12 stations falling, median station -1.2).
-    coherent = sign != 0 and agree * 2 > len(members)
+    # Denominator is every qualifying station, the same set `agree` counts.
+    # Dividing by the balanced-panel members instead let 5 of 16 stations pass
+    # a majority test against a denominator of 3, and the title then claimed a
+    # rise that most of the area's stations did not show.
+    coherent = sign != 0 and agree * 2 > len(all_members)
 
     ordered = sorted(range(len(members)), key=lambda i: members[i]["station_id"])
     half_a = _half([z_members[i] for i in ordered[0::2]], min_years=min_years)
@@ -633,7 +770,8 @@ def _regional_finding(
     detail = (
         f"Composite of {len(members)} stations, {y0}-{y1} ({cy.size} years with at least "
         f"{MIN_STATIONS} stations, {int(cn.min())} to {int(cn.max())} present). Station trends: "
-        f"{agree} of {len(members)} with the composite's sign, {disagree} against; median station "
+        f"{agree} of {len(all_members)} with the composite's sign, {disagree} against; "
+        f"median station "
         f"slope {median_slope:+.{nd}f} {unit_word} per decade. Individually significant "
         f"(MK p < 0.05): {significant}, of which {significant_agree} in the composite's "
         f"direction. Spatial halves: "
@@ -655,6 +793,7 @@ def _regional_finding(
     if excluded:
         ids = ", ".join(e["station_id"] for e in excluded)
         detail += f" Excluded after a suspected break: {ids}."
+    composite_ids = {m["station_id"] for m in members}
     station_rows = [
         {
             "station_id": m["station_id"],
@@ -670,8 +809,11 @@ def _regional_finding(
             "changepoint_shift": _num(m["stats"]["changepoint_shift"], nd),
             "changepoint_near_break": m["stats"].get("changepoint_near_break"),
             "segment": m["info"]["segment"],
+            # Whether this station is in the balanced panel the composite is
+            # built on, or only contributes its own trend to the agree count.
+            "in_composite": m["station_id"] in composite_ids,
         }
-        for m in members
+        for m in all_members
     ]
     composite = {
         int(y): _num(v, 3) for y, v in zip(comp_years.tolist(), comp_vals.tolist(), strict=True)
@@ -680,7 +822,9 @@ def _regional_finding(
         "series": name,
         "label": spec["label"],
         "unit": spec["unit"],
-        "n_stations": len(members),
+        "n_stations": len(all_members),
+        "n_composite_stations": len(members),
+        "composite_window": [int(window[0]), int(window[1])],
         "agree": int(agree),
         "disagree": int(disagree),
         "coherent": bool(coherent),
@@ -726,7 +870,7 @@ def _regional_finding(
         detector=DETECTOR,
         area=area,
         subject=area,
-        title=_title(spec, len(members), agree, effect, pct, coherent=coherent),
+        title=_title(spec, len(all_members), agree, effect, pct, coherent=coherent),
         detail=detail,
         effect_size=_num(effect, 4),
         p_value=p,

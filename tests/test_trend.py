@@ -349,3 +349,122 @@ def test_empty_selection_and_unknown_station(tmp_path):
     assert trend.run(con, sel) == []
     sel = SimpleNamespace(stations=["NOPE"], area=SimpleNamespace(label=AREA))
     assert trend.run(con, sel) == []
+
+
+def test_a_late_joining_station_does_not_drown_the_composite(tmp_path):
+    """The Arkansas regression.
+
+    The composite used to span every station's whole record, so a handful of
+    very long series set the early years and the roster changed underneath it.
+    Across Arkansas that turned a signal 136 of 170 stations agreed on into
+    Mann-Kendall p = 0.22. Here six stations share a rising series from 1950,
+    and two more join only in 1985; the balanced window must drop
+    the late joiners from the composite rather than let their arrival move it.
+    """
+    con = store.connect(tmp_path)
+    dates = pl.date_range(dt.date(1950, 1, 1), dt.date(2019, 12, 31), "1d", eager=True)
+    n = dates.len()
+    year = dates.dt.year().to_numpy()
+    shared = np.random.default_rng(7)
+    wet = shared.random(n) < 0.3
+    # A steady rise the whole network sees.
+    trend_factor = 1.0 + (year - 1950) * 0.006
+    base = np.where(wet, shared.exponential(8.0, n), 0.0) * trend_factor
+    frames = []
+    for i in range(8):
+        own = np.random.default_rng(100 + i)
+        late = i >= 6  # the two late joiners
+        vals = base * np.clip(own.normal(1.0, 0.15, n), 0.0, None)
+        keep = year >= 1985 if late else np.ones(n, dtype=bool)
+        con.execute(
+            "INSERT OR REPLACE INTO stations VALUES "
+            "(?, 35.0, -94.0, NULL, 'XX', ?, NULL, NULL, NULL)",
+            [f"S{i}", f"S{i}"],
+        )
+        frames.append(
+            pl.DataFrame(
+                {"date": dates.filter(keep), "value": np.round(vals[keep], 1)}
+            ).with_columns(
+                pl.lit(f"S{i}").alias("station_id"),
+                pl.lit("PRCP").alias("element"),
+                pl.lit("mm").alias("unit"),
+            )
+        )
+    csv = tmp_path / "late.csv"
+    pl.concat(frames).select("station_id", "date", "element", "value", "unit").write_csv(csv)
+    con.execute(
+        "INSERT INTO daily_obs SELECT station_id, date, element, value, unit, NULL, NULL "
+        f"FROM read_csv('{csv.as_posix()}', header=true)"
+    )
+    sel = SimpleNamespace(stations=[f"S{i}" for i in range(8)], area=SimpleNamespace(label=AREA))
+    found = trend.run(con, sel, min_years=30)
+    reg = _regional(found, "prcp_total")
+    assert reg is not None
+    ev = reg.evidence
+    lo, hi = ev["composite_window"]
+    assert lo == 1950 and hi == 2019, ev["composite_window"]
+    # The late joiners contribute their own trend to agree but not to the composite.
+    assert ev["n_stations"] == 8 and ev["n_composite_stations"] == 6
+    assert sum(1 for r in ev["stations"] if r["in_composite"]) == 6
+    assert reg.p_value < 0.05, reg.p_value
+
+
+def test_a_minority_of_agreeing_stations_does_not_claim_a_direction(tmp_path):
+    """Coherence is counted against every qualifying station, not against the
+    balanced-panel subset.
+
+    The bug: `agree` counted all stations while the majority test divided by
+    the composite members, so 5 of 16 stations passed a majority against a
+    denominator of 3, and the title read 'rose 0.4 C per decade' for an area
+    where most stations were flat or falling. Here five century-long stations
+    warm and twelve recent ones cool. The long window wins on stations times
+    years, so the composite is the warming five; the title must refuse to name
+    a direction because only 5 of 17 stations share it.
+    """
+    con = store.connect(tmp_path)
+    dates = pl.date_range(dt.date(1900, 1, 1), dt.date(2019, 12, 31), "1d", eager=True)
+    n = dates.len()
+    doy = dates.dt.ordinal_day().to_numpy().astype(float)
+    year = dates.dt.year().to_numpy()
+    shared = np.random.default_rng(11)
+    cycle = 12.0 * np.sin(2 * np.pi * (doy - 110) / 365.25)
+    weather = 22.0 + cycle + shared.normal(0, 3, n)
+    frames = []
+    for i in range(17):
+        own = np.random.default_rng(200 + i)
+        long_station = i < 5
+        slope = 0.02 if long_station else -0.06
+        start = 1900 if long_station else 1990
+        vals = weather + own.normal(0, 0.7, n) + (year - start) * slope
+        keep = year >= start
+        con.execute(
+            "INSERT OR REPLACE INTO stations VALUES "
+            "(?, 35.0, -94.0, NULL, 'XX', ?, NULL, NULL, NULL)",
+            [f"T{i}", f"T{i}"],
+        )
+        frames.append(
+            pl.DataFrame(
+                {"date": dates.filter(keep), "value": np.round(vals[keep], 1)}
+            ).with_columns(
+                pl.lit(f"T{i}").alias("station_id"),
+                pl.lit("TMAX").alias("element"),
+                pl.lit("degC").alias("unit"),
+            )
+        )
+    csv = tmp_path / "minority.csv"
+    pl.concat(frames).select("station_id", "date", "element", "value", "unit").write_csv(csv)
+    con.execute(
+        "INSERT INTO daily_obs SELECT station_id, date, element, value, unit, NULL, NULL "
+        f"FROM read_csv('{csv.as_posix()}', header=true)"
+    )
+    sel = SimpleNamespace(stations=[f"T{i}" for i in range(17)], area=SimpleNamespace(label=AREA))
+    reg = _regional(trend.run(con, sel, min_years=30), "tmax_mean")
+    assert reg is not None
+    ev = reg.evidence
+    assert ev["n_stations"] == 17 and ev["n_composite_stations"] == 5
+    assert ev["composite_window"] == [1900, 2019], ev["composite_window"]
+    assert ev["agree"] == 5, ev["agree"]
+    assert ev["agree"] * 2 <= ev["n_stations"]
+    assert ev["coherent"] is False
+    assert "no coherent trend" in reg.title, reg.title
+    assert "rose" not in reg.title and "fell" not in reg.title
