@@ -23,7 +23,7 @@ import re
 import sys
 import time
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import duckdb
@@ -74,7 +74,7 @@ class Area:
         """Stable human string; findings.area is keyed on it."""
         if self.kind == "place":
             name, state = _split_name_state(self.value, what="place")
-            return f"{name}, {state} ({_miles(self.radius_km)} mi)"
+            return f"{name}, {state} ({_radius_mi(self.radius_km)} mi)"
         if self.kind == "county":
             return self.display or self.value
         return self.value.strip().upper()
@@ -84,7 +84,7 @@ class Area:
         """Filesystem-safe lowercase name for report directories."""
         if self.kind == "place":
             name, state = _split_name_state(self.value, what="place")
-            return _slugify(f"{name} {state} {_miles(self.radius_km)}mi")
+            return _slugify(f"{name} {state} {_radius_mi(self.radius_km)}mi")
         if self.kind == "county":
             return f"county-{_slugify(self.value)}"
         return f"state-{self.value.strip().lower()}"
@@ -92,17 +92,32 @@ class Area:
 
 @dataclass
 class Selection:
+    """The resolved area. `span_only` is the subset of `stations` that passed
+    the inventory-span gate but holds fewer than min_years distinct years of
+    loaded daily data; empty when nothing has been fetched yet."""
+
     area: Area
     center: tuple[float, float] | None
     stations: list[str]
     counties: list[str]
     states: list[str]
     notes: list[str]
+    span_only: list[str] = field(default_factory=list)
 
 
-def _miles(radius_km: float | None) -> int:
+def _radius_mi(radius_km: float | None) -> str:
+    """The radius in miles for the label and the slug: two decimals, trailing
+    zeros stripped.
+
+    Whole miles keep their bare form ('50'), so every finding already stored
+    under 'Van Buren, AR (50 mi)' keeps its key, while radii that are not whole
+    miles no longer collapse onto the nearest one. Rounding to an int made
+    '--radius 80km' and '--radius 50mi' -- the two examples the CLI's own help
+    string offers -- share one ledger key and one report directory over
+    different station sets, and the second scan erased the first.
+    """
     km = DEFAULT_RADIUS_KM if radius_km is None else radius_km
-    return round(km / KM_PER_MILE)
+    return f"{km / KM_PER_MILE:.2f}".rstrip("0").rstrip(".")
 
 
 def _slugify(text: str) -> str:
@@ -457,7 +472,9 @@ def ensure_station_index(
 
 # Coverage years per station: the longer of the TMAX and PRCP spans. A span is
 # last_year - first_year + 1 and ignores gaps inside it; the station file has
-# nothing finer, and the daily loader will show the real gaps later.
+# nothing finer, and this filter must run before anything is downloaded. What
+# the span promises and what the store holds are then reconciled after load by
+# span_only_stations(), whose answer goes into Selection.span_only and a note.
 _COVERAGE_CTE = """
 WITH coverage AS (
     SELECT station_id, max(last_year - first_year + 1) AS years
@@ -567,12 +584,72 @@ def _stations_within(con, lat: float, lon: float, radius_km: float, min_years: i
     return [r[0] for r in con.execute(_STATIONS_WITHIN_SQL, params).fetchall()]
 
 
+def loaded_years(con, station_ids: list[str]) -> dict[str, int]:
+    """station_id -> distinct calendar years of TMAX or PRCP in daily_obs.
+
+    The counterpart to the inventory span the resolver gates on: the span
+    counts a 1900-1910 plus 2000-2026 record as 127 years, this counts the 37
+    that exist. Stations with nothing loaded are absent from the result, not
+    zero: nothing has been fetched for them yet, which is not the same as a
+    short record. Aggregated in SQL (daily_obs is the two-billion-row table).
+
+    It is not free, and resolve() calls it: the cost is one pass over the
+    daily_obs rows belonging to `station_ids`, which measured 2.0 s for the
+    214-station AR roster against this store's 56.6M rows and scales with the
+    roster (2,000 stations, 8.6 s). resolve() went from 0.04 s to 2.0 s for a
+    state because of this call, and cmd_fetch, cmd_scan and cmd_report each
+    resolve once. At the nationwide target it would dominate resolve; the
+    honest fix then is a per-station year count maintained at load time rather
+    than recomputed here."""
+    if not station_ids:
+        return {}
+    ids = sorted(set(station_ids))
+    rows = con.execute(
+        "SELECT station_id, count(DISTINCT year(date)) FROM daily_obs "
+        f"WHERE element IN ('TMAX', 'PRCP') AND station_id IN ({', '.join('?' for _ in ids)}) "
+        "GROUP BY station_id",
+        ids,
+    ).fetchall()
+    return {sid: int(n) for sid, n in rows}
+
+
+def span_only_stations(con, station_ids: list[str], min_years: int) -> list[str]:
+    """Of `station_ids` (all already past the inventory-span gate), those whose
+    LOADED record is shorter than min_years, in the order given.
+
+    These are carried on the span alone. Detectors re-check the loaded series
+    and skip them, so no test is affected, but a station count that does not
+    say so overstates the network: 10 of 214 AR and 14 of 265 OK stations
+    qualify at --min-years 30 while holding less, the worst an 82-year span
+    with 4 years of data. Stations with nothing loaded are not listed: the
+    resolver has to produce a roster before `fetch` can load anything."""
+    have = loaded_years(con, station_ids)
+    return [s for s in station_ids if s in have and have[s] < min_years]
+
+
+def _note_span_only(con, stations: list[str], min_years: int, notes: list[str]) -> list[str]:
+    """Record the span-only stations in `notes` and return them."""
+    thin = span_only_stations(con, stations, min_years)
+    if thin:
+        shown = ", ".join(thin[:8]) + (", ..." if len(thin) > 8 else "")
+        notes.append(
+            f"{len(thin)} of {len(stations)} station(s) qualify on the inventory span but hold "
+            f"fewer than {min_years} year(s) of loaded TMAX/PRCP and are carried on the span "
+            f"alone ({shown}); detectors re-check the loaded series and skip them"
+        )
+    return thin
+
+
 def resolve(con: duckdb.DuckDBPyConnection, area: Area, *, min_years: int = 30) -> Selection:
     """Area -> the stations and counties to load and scan.
 
     A station qualifies when its longer TMAX/PRCP span is at least min_years.
-    Every heuristic used lands in Selection.notes so a report can print them.
-    Exits 2 (like a usage error) when the area cannot be found.
+    The span is all that is known before a download, so the roster is built
+    from it and then reconciled against what daily_obs actually holds:
+    Selection.span_only lists the qualifiers whose loaded record is shorter
+    than min_years, and a note names them. Every heuristic used lands in
+    Selection.notes so a report can print them. Exits 2 (like a usage error)
+    when the area cannot be found.
     """
     notes = [
         f"stations qualify with >= {min_years} years of TMAX or PRCP coverage, taken as "
@@ -618,7 +695,8 @@ def _resolve_place(con, area: Area, min_years: int, notes: list[str]) -> Selecti
         "containing the place; no county polygons yet"
     )
     states = sorted({r[1] for r in rows})
-    return Selection(area, (lat, lon), stations, counties, states, notes)
+    thin = _note_span_only(con, stations, min_years, notes)
+    return Selection(area, (lat, lon), stations, counties, states, notes, thin)
 
 
 def _resolve_county(con, area: Area, min_years: int, notes: list[str]) -> Selection:
@@ -648,8 +726,9 @@ def _resolve_county(con, area: Area, min_years: int, notes: list[str]) -> Select
     )
     stations = _stations_within(con, lat, lon, radius_km, min_years)
     notes.append(f"{len(stations)} qualifying station(s) in that radius")
+    thin = _note_span_only(con, stations, min_years, notes)
     resolved = replace(area, value=fips, display=f"{cname}, {state}")
-    return Selection(resolved, (lat, lon), stations, [fips], [state], notes)
+    return Selection(resolved, (lat, lon), stations, [fips], [state], notes, thin)
 
 
 def _resolve_state(con, area: Area, min_years: int, notes: list[str]) -> Selection:
@@ -670,4 +749,5 @@ def _resolve_state(con, area: Area, min_years: int, notes: list[str]) -> Selecti
         "stations are those whose STATE column in ghcnd-stations.txt is "
         f"{code}, not a geometric test; {len(stations)} qualify"
     )
-    return Selection(replace(area, value=code), None, stations, counties, [code], notes)
+    thin = _note_span_only(con, stations, min_years, notes)
+    return Selection(replace(area, value=code), None, stations, counties, [code], notes, thin)

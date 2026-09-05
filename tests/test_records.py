@@ -78,6 +78,24 @@ def _add_break(con, station_id, element, break_year, shift, *, kind="step"):
     )
 
 
+def _plant_records(con, station_id, *, highs, lows):
+    """Plant an exact number of record highs and record lows in the recent
+    window of a noiseless station.
+
+    With sigma=0 every calendar day repeats its value (four years apart, so
+    leap years line up too), so nothing is a strict record and the counts are
+    exactly what is planted here. Dates are 5 days apart, wider than
+    EPISODE_GAP_DAYS, so each is its own spell."""
+    d0 = dt.date(2010, 1, 6)
+    for element, n, delta in (("TMAX", highs, 20.0), ("TMIN", lows, -20.0)):
+        for i in range(n):
+            con.execute(
+                "UPDATE daily_obs SET value = value + ? WHERE station_id = ? "
+                "AND element = ? AND date = ?",
+                [delta, station_id, element, d0 + dt.timedelta(days=5 * i)],
+            )
+
+
 def _sel(*stations):
     return SimpleNamespace(
         stations=list(stations), area=SimpleNamespace(label="test area"), counties=[], states=["AR"]
@@ -584,6 +602,85 @@ def test_stationary_series_is_balanced_or_not_significant(tmp_path):
     assert balance.begin_date == dt.date(2000, 1, 1)
     assert balance.p_value is not None and balance.p_value > 0.05
     assert _regional(found).p_value > 0.05
+    # Which half of the name this fixture actually takes: the counts differ by
+    # more than BALANCED_FRACTION of the larger, so the headline names a
+    # direction, and it is the coin test that declines to call it. Asserting
+    # only p > 0.05 left the word itself free to be anything.
+    ev = balance.evidence
+    assert "outnumber" in balance.title and "balanced" not in balance.title
+    assert abs(ev["highs"] - ev["lows"]) > records.BALANCED_FRACTION * max(ev["highs"], ev["lows"])
+
+
+def test_balance_word_is_pinned_at_the_boundary(tmp_path):
+    # BALANCED_FRACTION alone decides whether the headline reads 'outnumber' or
+    # 'balanced'; nothing else in the finding moves with it, so only the word
+    # can pin it. Two noiseless stations with planted records straddle the
+    # boundary from both sides: 10 to 9 is a gap of exactly 10 percent of the
+    # larger (balanced, the comparison is inclusive) and 10 to 8 is 20 percent
+    # (outnumber). Together they fail for any constant below 0.10 or at or
+    # above 0.20.
+    con = store.connect(tmp_path)
+    _make_station(con, tmp_path, "EDGE", 1950, 2019, sigma=0.0, seed=40)
+    _plant_records(con, "EDGE", highs=10, lows=9)
+    _make_station(con, tmp_path, "OVER", 1950, 2019, sigma=0.0, seed=41)
+    _plant_records(con, "OVER", highs=10, lows=8)
+
+    edge = records.run(con, _sel("EDGE"))
+    station = next(f for f in edge if f.subject == "EDGE" and "in 2010 to 2019" in f.title)
+    assert (station.evidence["highs"], station.evidence["lows"]) == (10, 9)
+    assert station.title == "Record highs and lows are balanced 10 to 9 in 2010 to 2019"
+    assert _regional(edge).title == (
+        "Across 1 station, record highs and lows are balanced 10 to 9 in 2010 to 2019"
+    )
+
+    over = records.run(con, _sel("OVER"))
+    station = next(f for f in over if f.subject == "OVER" and "in 2010 to 2019" in f.title)
+    assert (station.evidence["highs"], station.evidence["lows"]) == (10, 8)
+    assert station.title == "Record highs outnumber record lows 10 to 8 in 2010 to 2019"
+    assert _regional(over).title == (
+        "Across 1 station, record highs outnumber record lows 10 to 8 in 2010 to 2019"
+    )
+
+
+def test_balance_boundary_is_inclusive_and_the_fraction_is_pinned_to_two_places():
+    # The fixture pair above bounds the constant into [0.10, 0.20); these
+    # narrow it to [0.100, 0.101) and pin the comparison as <=, not <.
+    balanced, outnumber = "are balanced", "outnumber"
+    assert balanced in records._balance(10, 9)  # gap is exactly 0.1 * 10
+    assert outnumber in records._balance(10, 8)
+    assert balanced in records._balance(100, 90)
+    assert outnumber in records._balance(100, 89)
+    assert balanced in records._balance(1000, 900)
+    assert outnumber in records._balance(1000, 899)
+    # direction, and the degenerate cases
+    assert records._balance(6, 16) == "record lows outnumber record highs 16 to 6"
+    assert balanced in records._balance(0, 0)
+    assert outnumber in records._balance(5, 0)
+
+
+def test_the_fraction_is_of_the_larger_count_from_either_side():
+    # METHOD says 'at most 10 percent of the LARGER', so the rule has to be
+    # symmetric: mirroring H and L must mirror the word and nothing else. The
+    # cases above all have highs in the lead, which leaves the denominator free
+    # to be H rather than max(H, L) -- and reading it off H alone makes the low
+    # side of the rule tighter, retitling a 9-to-10 station 'record lows
+    # outnumber record highs'. One of the 38 'balanced' findings on file today
+    # sits inside that band.
+    balanced, outnumber = "are balanced", "outnumber"
+    assert balanced in records._balance(9, 10)  # gap is exactly 0.1 * 10, not of 9
+    assert outnumber in records._balance(8, 10)
+    assert balanced in records._balance(90, 100)
+    assert outnumber in records._balance(89, 100)
+    for h, low in ((10, 9), (10, 8), (100, 90), (100, 89), (7, 3), (16, 6), (0, 0)):
+        assert (balanced in records._balance(h, low)) == (balanced in records._balance(low, h))
+
+
+def test_method_states_the_balance_rule_the_code_uses():
+    # METHOD is rendered verbatim into the report, so the published rule has to
+    # follow the constant rather than repeat a number that has since moved.
+    flat = " ".join(records.METHOD.split())
+    percent = round(records.BALANCED_FRACTION * 100)
+    assert f"differ by at most {percent} percent of the larger" in flat
 
 
 def test_no_stations_returns_nothing(tmp_path):

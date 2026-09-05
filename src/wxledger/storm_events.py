@@ -8,6 +8,14 @@ which states were loaded, and a fetch is skipped only when both still cover
 the request. Loading is pure SQL over read_csv so a 60k-row year never has
 to become Python objects; the one Python function, parse_damage, is
 registered into DuckDB so SQL and tests share a single implementation.
+
+An event reaches its counties by one of four routes, recorded in
+event_counties.via: 'county' (STATE_FIPS||CZ_FIPS as given), 'county_name' (a
+'C' row whose CZ_FIPS is really a sequence number, resolved by CZ_NAME),
+'zone' (the NWS correlation file) and 'zone_name' (a retired zone no cached
+edition knows, resolved by CZ_NAME). Whatever none of the four can place is
+counted into ingest_log.rows_dropped and named in its note: an event with no
+county row is invisible to every later query, so it must never be silent.
 """
 
 from __future__ import annotations
@@ -107,6 +115,13 @@ def zone_files(html: str) -> list[str]:
     and Storm Events keeps the zone number that was current when the event
     happened. The newest file alone would leave every pre-renumbering winter
     storm without a county.
+
+    Even every linked edition is not enough. The page links three, and the
+    oldest (bp01my18.dbx) is a dead link that 404s as an 817-byte stub, so the
+    oldest mapping obtainable is March 2025 -- already past the split that
+    retired AR zones 003/012/013/021/022/023/030/037/038/040/041, whose 1,416
+    Storm Events rows therefore match no zone at all. That gap is what the
+    via='zone_name' fallback in MAP_TABLE exists to cover.
     """
     keyed: dict[str, tuple[int, int, int]] = {}
     for m in ZONE_FILE_RE.finditer(html):
@@ -403,23 +418,162 @@ FROM (SELECT DAMAGE_PROPERTY AS text FROM se_raw UNION SELECT DAMAGE_CROPS FROM 
 WHERE text IS NOT NULL
 """
 
-# County rows map 1:1 on STATE_FIPS + CZ_FIPS. Zone rows fan out through
-# zone_counties; the join needs the 2-letter state because that is how the
-# NWS file keys zones. Marine ('M') rows match neither branch on purpose.
+# --------------------------------------------------------------- event_counties
+
+# The county-name key both CZ_NAME fallbacks match on: 'Crawford County' ->
+# CRAWFORD. Names that are not unique within their state after stripping are
+# excluded outright (HAVING count(*) = 1), so a fallback can never pick between
+# two counties -- Virginia's 'Richmond County' and 'Richmond city' would both
+# key RICHMOND if ' city' were stripped, and the key would then be dropped
+# rather than merged. ' city' is left on for a different reason: an independent
+# city is its own county equivalent with its own FIPS, and a key that made bare
+# city names matchable would let a city name override a county FIPS. Measured
+# over the 77 cached national years, stripping it would change 74 rows (VA zone
+# 094 'NEWPORT NEWS' would gain a zone_name mapping to 51700) and lose none, so
+# this is a deliberately conservative choice and not a load-bearing one.
+COUNTY_NAME_KEY = (
+    "upper(regexp_replace(name, ' (County|Parish|Borough|Census Area|"
+    "City and Borough|Municipality|Municipio)$', ''))"
+)
+
+CNAME_TABLE = f"""
+CREATE OR REPLACE TEMP TABLE se_cname AS
+SELECT state, key, min(county_fips) AS county_fips
+FROM (SELECT state, {COUNTY_NAME_KEY} AS key, county_fips FROM counties)
+GROUP BY state, key HAVING count(*) = 1
+"""
+
+# One row per (event, location) with everything the mapping needs. Marine ('M')
+# rows are excluded here rather than filtered per branch: they map to no county
+# on purpose and must not be counted as a loss.
+LOCATIONS_TABLE = """
+CREATE OR REPLACE TEMP TABLE se_loc AS
+SELECT DISTINCT
+    r.EVENT_ID AS event_id,
+    r.CZ_TYPE AS cz_type,
+    s.state AS state,
+    lpad(r.CZ_FIPS, 3, '0') AS zone,
+    lpad(r.STATE_FIPS, 2, '0') || lpad(r.CZ_FIPS, 3, '0') AS county_fips,
+    trim(r.CZ_FIPS) AS cz_fips,
+    upper(trim(r.CZ_NAME)) AS cz_name,
+    regexp_matches(r.STATE_FIPS, '^\\d{1,2}$')
+        AND regexp_matches(r.CZ_FIPS, '^\\d{1,3}$') AS fips_ok
+FROM se_raw r
+LEFT JOIN se_states s ON s.state_fips = lpad(r.STATE_FIPS, 2, '0')
+WHERE r.EVENT_ID IS NOT NULL AND trim(r.EVENT_ID) <> '' AND r.CZ_TYPE IN ('C', 'Z')
+"""
+
+# How every event reaches its county, and by which route (`via`).
+#
+# 'C' rows are the STATE_FIPS||CZ_FIPS concatenation, but the source does not
+# always put a county FIPS there: legacy and some recent rows carry a sequence
+# number, which lands the event on a real but WRONG county (OK 1996 CZ_FIPS
+# '027' CZ_NAME 'GRADY' -> 40027 Cleveland) or on a code that exists nowhere.
+# So a CZ_NAME naming exactly one county in the state overrides a FIPS that
+# disagrees with it, recorded as via='county_name' (305 rows in the 77 cached
+# national years, 0.02%): 137 come off a FIPS that exists nowhere, 85 off a
+# number that is really an NWS zone, and the rest off an adjacent code ('41'
+# CLAYTON is Clay County's code, Clayton's is 43).
+#
+# The match must be EXACT on the stripped name, never a prefix. A prefix match
+# would move 7,991 rows onto the wrong county nationally -- GRAYSON onto Gray,
+# HARRISON onto Harris, CLAYTON onto Clay -- and would strip every 'RICHMOND
+# (C)' / 'ST. LOUIS (C)' independent-city row off its own FIPS. Exactness is
+# also what leaves the decorated legacy names alone ('GRADY AND MCCLAIN',
+# 'CRAIGHEAD SE'): they match nothing and keep their FIPS.
+#
+# Residual, measured and accepted: the override trusts CZ_NAME, and CZ_NAME is
+# sometimes the corrupt field instead. Of the 305 moves, 47 carry usable
+# BEGIN_LAT/BEGIN_LON and 6 of those have a centroid for both candidates; on 3
+# of the 6 the ORIGINAL county is the nearer one, so the override relocates
+# them: a 1971 Las Vegas tornado (CZ_FIPS 3 = Clark) to White Pine, 366 km; a
+# 1997 Stafford wind report (179) to Washington, 439 km; a 2002 Randolph hail
+# report (157) to Perry, 39 km. Three rows in 2,041,816, none in a loaded
+# state, against 305 repaired -- worth taking, but it is a trade, not a proof.
+#
+# The FIPS is otherwise kept untouched even when the gazetteer does not know
+# it: that table is the 2024 vintage and treats every retired code as invalid,
+# so validating against it would delete 12,903 rows nationally, including all
+# 4,392 Connecticut rows. Only '0'/'00'/'000' with no name to fall back on is
+# dropped, and counted.
+#
+# 'Z' rows fan out through zone_counties (keyed on the 2-letter state, which is
+# why se_states is joined). NWS retires zone numbers and Storm Events keeps the
+# number that was current, so an edition that no longer exists on the server
+# leaves those rows with no county at all -- 117,275 rows nationally, 1,416 of
+# them Arkansas. Where NO edition knows the zone, and only there, CZ_NAME is
+# matched the same way, recorded as via='zone_name': it recovers all 1,416 AR
+# rows and 19,788 nationally. It stays a last resort because roughly half of
+# all zones are sub-county or descriptive ('Northern Blue Ridge') and match
+# nothing, and because on zones that DO map it would disagree with the real
+# fan-out on 1,108 of 415,640 rows. What it cannot recover is counted, never
+# silently discarded.
+MAP_TABLE = """
+CREATE OR REPLACE TEMP TABLE se_map AS
+SELECT event_id, county_fips, min(via) AS via FROM (
+    SELECT l.event_id,
+           CASE WHEN n.county_fips IS NOT NULL THEN n.county_fips
+                WHEN l.fips_ok AND l.cz_fips NOT IN ('0', '00', '000') THEN l.county_fips
+           END AS county_fips,
+           CASE WHEN n.county_fips IS NOT NULL AND n.county_fips <> l.county_fips
+                THEN 'county_name' ELSE 'county' END AS via
+    FROM se_loc l LEFT JOIN se_cname n ON n.state = l.state AND n.key = l.cz_name
+    WHERE l.cz_type = 'C'
+    UNION ALL
+    SELECT l.event_id, z.county_fips, 'zone'
+    FROM se_loc l JOIN zone_counties z ON z.state = l.state AND z.zone = l.zone
+    WHERE l.cz_type = 'Z'
+    UNION ALL
+    SELECT l.event_id, n.county_fips, 'zone_name'
+    FROM se_loc l JOIN se_cname n ON n.state = l.state AND n.key = l.cz_name
+    WHERE l.cz_type = 'Z' AND NOT EXISTS (
+        SELECT 1 FROM zone_counties z WHERE z.state = l.state AND z.zone = l.zone)
+)
+WHERE county_fips IS NOT NULL
+GROUP BY event_id, county_fips
+"""
+
 COUNTIES_INSERT = f"""
 INSERT OR REPLACE INTO event_counties
-SELECT DISTINCT '{SOURCE}', r.EVENT_ID,
-       lpad(r.STATE_FIPS, 2, '0') || lpad(r.CZ_FIPS, 3, '0'), 'county'
-FROM se_raw r
-WHERE r.CZ_TYPE = 'C' AND r.EVENT_ID IS NOT NULL
-  AND regexp_matches(r.STATE_FIPS, '^\\d{{1,2}}$') AND regexp_matches(r.CZ_FIPS, '^\\d{{1,3}}$')
-UNION
-SELECT DISTINCT '{SOURCE}', r.EVENT_ID, z.county_fips, 'zone'
-FROM se_raw r
-JOIN se_states s ON s.state_fips = lpad(r.STATE_FIPS, 2, '0')
-JOIN zone_counties z ON z.state = s.state AND z.zone = lpad(r.CZ_FIPS, 3, '0')
-WHERE r.CZ_TYPE = 'Z' AND r.EVENT_ID IS NOT NULL
+SELECT '{SOURCE}', event_id, county_fips, via FROM se_map
 """
+
+# Keys are the ingest_log note's own words; every one is a count of rows the
+# plain 'C'/'Z' joins would have got wrong or lost without saying so.
+MAP_STATS_SQL = """
+SELECT
+    (SELECT count(DISTINCT l.event_id) FROM se_loc l WHERE l.cz_type = 'Z'
+       AND NOT EXISTS (SELECT 1 FROM se_map m WHERE m.event_id = l.event_id)),
+    (SELECT count(DISTINCT l.event_id) FROM se_loc l WHERE l.cz_type = 'C'
+       AND NOT EXISTS (SELECT 1 FROM se_map m WHERE m.event_id = l.event_id)),
+    (SELECT count(*) FROM se_map WHERE via = 'zone_name'),
+    (SELECT count(*) FROM se_map WHERE via = 'county_name'),
+    (SELECT count(*) FROM se_map m WHERE NOT EXISTS
+       (SELECT 1 FROM counties c WHERE c.county_fips = m.county_fips))
+"""
+_MAP_STAT_KEYS = (
+    "rows_unmapped_zone",
+    "rows_dropped_county",
+    "rows_zone_name",
+    "rows_county_name",
+    "rows_unknown_fips",
+)
+# The two that mean "this event reached no county at all".
+LOST_KEYS = ("rows_unmapped_zone", "rows_dropped_county")
+
+
+def map_stats(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Counts describing what the se_loc -> se_map mapping did. Valid only
+    while both temp tables exist, i.e. inside load_file."""
+    row = con.execute(MAP_STATS_SQL).fetchone()
+    return dict(zip(_MAP_STAT_KEYS, (int(v) for v in row), strict=True))
+
+
+def stats_note(stats: dict) -> str:
+    """The non-zero mapping counts as a note suffix, '' when there is nothing
+    to say. Appended after 'states=...' so _parse_note_states still reads."""
+    parts = [f"{k.removeprefix('rows_')}={stats[k]}" for k in _MAP_STAT_KEYS if stats.get(k)]
+    return "; " + ", ".join(parts) if parts else ""
 
 
 def load_file(
@@ -435,6 +589,11 @@ def load_file(
     event_counties rows for the file's events are deleted before re-insert:
     a re-issued year can move an event to another county or zone, and
     INSERT OR REPLACE alone would leave the old county row behind.
+
+    `stats` (when given) receives rows_rejected plus the mapping counts from
+    map_stats(): how many events reached no county and how many were rescued
+    by a CZ_NAME match. Nothing about the county mapping is allowed to be
+    silent, because a lost 'Z' row is invisible in every table afterwards.
     """
     register_parse_damage(con)
     codes = state_code_map(con)
@@ -473,6 +632,11 @@ def load_file(
         [x for item in codes.items() for x in item],
     )
     con.execute(DAMAGE_LOOKUP)
+    con.execute(CNAME_TABLE)
+    con.execute(LOCATIONS_TABLE)
+    con.execute(MAP_TABLE)
+    if stats is not None:
+        stats.update(map_stats(con))
     try:
         con.begin()
         n_events = con.execute(EVENTS_INSERT, [utcnow()]).fetchone()[0]
@@ -487,9 +651,8 @@ def load_file(
         con.rollback()
         raise
     finally:
-        con.execute("DROP TABLE IF EXISTS se_raw")
-        con.execute("DROP TABLE IF EXISTS se_states")
-        con.execute("DROP TABLE IF EXISTS se_damage")
+        for temp in ("se_raw", "se_states", "se_damage", "se_cname", "se_loc", "se_map"):
+            con.execute(f"DROP TABLE IF EXISTS {temp}")
     return int(n_events), int(n_counties)
 
 
@@ -570,8 +733,17 @@ def fetch_year(
     n_events, n_counties = load_file(con, dest, state_fips=fips, stats=stats)
     note = "states=ALL" if union is None else "states=" + ",".join(sorted(union))
     rejected = stats.get("rows_rejected", 0)
+    # rows_dropped is every row this file did not deliver: CSV rejects plus the
+    # events that reached no county. The second kind used to log as zero.
+    dropped = rejected + sum(stats.get(k, 0) for k in LOST_KEYS)
     log_ingest(
-        con, "storm_events", key, url=url, rows_loaded=n_events, rows_dropped=rejected, note=note
+        con,
+        "storm_events",
+        key,
+        url=url,
+        rows_loaded=n_events,
+        rows_dropped=dropped,
+        note=note + stats_note(stats),
     )
     return {
         "year": year,
@@ -579,7 +751,9 @@ def fetch_year(
         "rows_loaded": n_events,
         "rows_counties": n_counties,
         "rows_rejected": rejected,
+        "rows_dropped": dropped,
         "skipped": False,
+        **{k: stats.get(k, 0) for k in _MAP_STAT_KEYS},
     }
 
 

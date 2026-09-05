@@ -11,6 +11,8 @@ import csv
 from datetime import date
 from types import SimpleNamespace
 
+import duckdb
+
 from wxledger import store
 from wxledger.findings import Finding, write_findings
 from wxledger.report import (
@@ -20,6 +22,7 @@ from wxledger.report import (
     fmt_effect_row,
     fmt_q,
     fmt_return_period,
+    load_coverage,
     load_findings,
     method_text,
     render_evidence,
@@ -636,10 +639,11 @@ def test_records_regional_paragraph_and_area_tables(tmp_path):
     assert f"| {AIRPORT} | FT SMITH RGNL AP | 40:55 |  | 30:4 |" in sec
     assert f"| {OZARK} | OZARK | 12:14 | 6:101 |  |" in sec
 
-    # margins: merged across stations, largest first, with the station name
+    # margins: merged across stations, one block per element (TMAX before TMIN,
+    # largest first inside each), with the station name
     margins = [ln for ln in sec.splitlines() if "| TMIN | low |" in ln or "| TMAX | high |" in ln]
-    assert [ln.split(" | ")[-1].rstrip(" |") for ln in margins] == ["12.1", "6.6", "2.8"]
-    assert margins[0].startswith(f"| {AIRPORT} | FT SMITH RGNL AP | 2021-02-16 |")
+    assert [ln.split(" | ")[-1].rstrip(" |") for ln in margins] == ["2.8", "12.1", "6.6"]
+    assert margins[1].startswith(f"| {AIRPORT} | FT SMITH RGNL AP | 2021-02-16 |")
 
 
 def test_anomaly_rows_collapse_into_one_block_per_station(tmp_path):
@@ -725,10 +729,13 @@ def test_trend_regional_and_per_station_tables(tmp_path):
     _seed(con)
     sec = _section(_md(con), "trend")
     assert sec.count(METHODS["trend"]) == 1
-    assert "| Series | Change | Per decade | p | q | Stations agree | Holdout |" in sec
+    assert (
+        "| Series | Change | Per decade | p | q | Composite | Stations agree | Windows agree "
+        "| Median station | Coherent | Holdout |" in sec
+    )
     row = (
-        "| annual precipitation | +194 mm (+19%) | +45 mm/decade | 0.003 | 0.009 | 4/5 | "
-        "confirmed |"
+        "| annual precipitation | +194 mm (+19%) | +45 mm/decade | 0.003 | 0.009 |  | 4/5 |  "
+        "|  |  | confirmed |"
     )
     assert row in sec
     header = (
@@ -737,6 +744,472 @@ def test_trend_regional_and_per_station_tables(tmp_path):
     assert header in sec
     assert f"| {AIRPORT} | FT SMITH RGNL AP | +41†‡ | +0.12 |" in sec
     assert "† Mann-Kendall p < 0.05" in sec
+
+
+# ------------------------------------- what a number needs beside it to be read
+#
+# Each of these pins one thing the audit found the report dropping or merging:
+# a caveat that stayed in one table, a zero that meant three different things,
+# a sort that let one element fill every row, four evidence keys the trend
+# METHOD promises and the table never printed, and the detail paragraph that
+# reached neither file.
+
+
+def _records_station(subject, name, title, **kw):
+    ev = {"name": name, "highs": 77, "lows": 22, "window_years": [2017, 2026]}
+    ev.update(kw.pop("evidence", {}))
+    return {
+        "detector": "records",
+        "area": "L",
+        "subject": subject,
+        "subject_name": name,
+        "title": title,
+        "p_value": 1e-4,
+        "q_value": 8e-4,
+        "evidence": ev,
+        **kw,
+    }
+
+
+def test_summary_carries_the_evaluable_caveat_the_station_table_carries():
+    """A record count over a window most of which could not set a record is a
+    number without its denominator, and the summary is where it is read."""
+    row = _records_station(
+        "USR0000OWIC",
+        "WICHITA OKLAHOMA",
+        "Record highs outnumber record lows 77 to 22 in 2017 to 2026",
+        evidence={"evaluable_years": {"TMAX": [2022, 2026], "TMIN": [2022, 2026]}},
+    )
+    md = render_markdown([row], label="L", methods={"records": ""})
+    summary = _section(md, "Summary")
+    assert "77 to 22 in 2017 to 2026 (eval 2022-2026) |" in summary
+    # and the per-station table still carries it in the window cell
+    assert "| 2017-2026 (eval 2022-2026) |" in _section(md, "records")
+
+
+def test_summary_leaves_a_fully_evaluable_window_alone():
+    row = _records_station(
+        "USW00013964",
+        "FT SMITH RGNL AP",
+        "Record highs outnumber record lows 77 to 22 in 2017 to 2026",
+        evidence={"evaluable_years": {"TMAX": [2017, 2026], "TMIN": [2017, 2026]}},
+    )
+    summary = _section(render_markdown([row], label="L", methods={"records": ""}), "Summary")
+    assert "(eval" not in summary
+
+
+def _decade_rows():
+    # OWIC's record starts in 1992, so with a 30-year rule nothing before 2022
+    # can be a record: three decades of 0:0 that were never in the running.
+    owic = {
+        "detector": "records",
+        "area": "L",
+        "subject": "USR0000OWIC",
+        "subject_name": "WICHITA OKLAHOMA",
+        "title": "Record ratio by decade",
+        "evidence": {
+            "name": "WICHITA OKLAHOMA",
+            "by_decade": [
+                {"decade": 1990, "highs": 0, "lows": 0},
+                {"decade": 2000, "highs": 0, "lows": 0},
+                {"decade": 2010, "highs": 0, "lows": 0},
+                {"decade": 2020, "highs": 77, "lows": 22},
+            ],
+        },
+    }
+    # Wister observed nothing at all in the 1990s and 2000s, and its 1940s and
+    # 1950s are inside its first thirty years: same 0:0, three different causes
+    wister = {
+        "detector": "records",
+        "area": "L",
+        "subject": "USC00349724",
+        "subject_name": "WISTER 3S",
+        "title": "Record ratio by decade",
+        "evidence": {
+            "name": "WISTER 3S",
+            "by_decade": [
+                {"decade": 1940, "highs": 0, "lows": 0},
+                {"decade": 1950, "highs": 0, "lows": 0},
+                {"decade": 1990, "highs": 0, "lows": 0},
+                {"decade": 2000, "highs": 0, "lows": 0},
+                {"decade": 2010, "highs": 4, "lows": 24},
+                {"decade": 2020, "highs": 0, "lows": 0},
+            ],
+        },
+    }
+    rule = _records_station(
+        "USR0000OWIC",
+        "WICHITA OKLAHOMA",
+        "Record highs outnumber record lows 77 to 22 in 2017 to 2026",
+        evidence={"min_years_per_date": 30},
+    )
+    return [owic, wister, rule]
+
+
+def _decade_table(md: str) -> str:
+    sec = _section(md, "records")
+    start = sec.index("### Record ratio by decade")
+    nxt = sec.find("\n### ", start + 1)
+    return sec[start : nxt if nxt > 0 else len(sec)]
+
+
+def _decade_row(md: str, station: str) -> str:
+    return next(ln for ln in _decade_table(md).splitlines() if ln.startswith(f"| {station} |"))
+
+
+def test_decade_table_separates_unevaluable_from_unobserved_from_empty():
+    coverage = {
+        "USR0000OWIC": {"decades": {1990, 2000, 2010, 2020}, "first_year": 1992},
+        "USC00349724": {"decades": {1940, 1950, 2010, 2020}, "first_year": 1940},
+    }
+    md = render_markdown(_decade_rows(), label="L", coverage=coverage, methods={"records": ""})
+    # 1990s-2010s could not set a record at all: the station's own record only
+    # starts in 1992. They must not read as three decades that set none.
+    assert (
+        _decade_row(md, "USR0000OWIC")
+        == "| USR0000OWIC | WICHITA OKLAHOMA |  |  | n/e | n/e | n/e | 77:22 |"
+    )
+    # Wister: 1940s/1950s unevaluable, 1990s/2000s never observed (blank),
+    # 2010s real counts, 2020s evaluated and empty -- one string each
+    assert (
+        _decade_row(md, "USC00349724")
+        == "| USC00349724 | WISTER 3S | n/e | n/e |  |  | 4:24 | 0:0 |"
+    )
+    sec = _section(md, "records")
+    assert "`n/e` is a decade in which no record could be set" in sec
+    assert "not comparable" in sec
+
+
+def test_decade_table_keeps_every_count_when_it_cannot_tell():
+    """No coverage and no rule: nothing is blanked or marked. Guessing here
+    would delete real counts -- most stations' early decades hold records."""
+    md = render_markdown(_decade_rows()[:2], label="L", methods={"records": ""})
+    assert _decade_row(md, "USR0000OWIC").endswith("| 0:0 | 0:0 | 0:0 | 77:22 |")
+    body = [ln for ln in _decade_table(md).splitlines() if ln.startswith("| US")]
+    assert not any("n/e" in ln for ln in body)
+
+
+def test_decade_table_prefers_the_detectors_own_flags():
+    """The shape asked of records.py: a per-decade evaluable/observed count.
+    When it is there the renderer trusts it and needs no daily_obs at all."""
+    row = {
+        "detector": "records",
+        "area": "L",
+        "subject": "S1",
+        "subject_name": "N1",
+        "title": "Record ratio by decade",
+        "evidence": {
+            "by_decade": [
+                {"decade": 1990, "highs": 0, "lows": 0, "observed": 0, "evaluable": 0},
+                {"decade": 2000, "highs": 0, "lows": 0, "observed": 3650, "evaluable": 0},
+                {"decade": 2010, "highs": 0, "lows": 0, "observed": 3650, "evaluable": 3600},
+                {"decade": 2020, "highs": None, "lows": None, "observed": 0, "evaluable": 0},
+            ]
+        },
+    }
+    md = render_markdown([row], label="L", methods={"records": ""})
+    assert _decade_row(md, "S1") == "| S1 | N1 |  | n/e | 0:0 |  |"
+
+
+def test_decade_table_marks_a_gap_the_first_year_rule_cannot_reach():
+    """A station's first year only proves the decades before first + min_years.
+    Wister opened in 1940 and its 1990s and 2000s are far past 1970, but a gap
+    means no calendar day in them had thirty earlier years behind it either.
+    load_coverage says so outright; without that the cell reads 0:0, which is
+    the affirmative claim the table exists to make."""
+    wister, rule = _decade_rows()[1], _decade_rows()[2]  # rule carries min_years 30
+    weak = {"USC00349724": {"decades": {1940, 1950, 1990, 2000, 2010, 2020}, "first_year": 1940}}
+    md = render_markdown([wister, rule], label="L", coverage=weak, methods={"records": ""})
+    assert (
+        _decade_row(md, "USC00349724")
+        == "| USC00349724 | WISTER 3S | n/e | n/e | 0:0 | 0:0 | 4:24 | 0:0 |"
+    )
+    strong = {"USC00349724": {**weak["USC00349724"], "evaluable_decades": {2010, 2020}}}
+    md = render_markdown([wister, rule], label="L", coverage=strong, methods={"records": ""})
+    assert (
+        _decade_row(md, "USC00349724")
+        == "| USC00349724 | WISTER 3S | n/e | n/e | n/e | n/e | 4:24 | 0:0 |"
+    )
+
+
+def test_margins_table_is_not_monopolised_by_the_wider_element():
+    """TMIN margins are structurally larger than TMAX ones, so one sort on
+    margin fills all 25 rows with record lows under a headline that says
+    record highs outnumber them."""
+    lows = [
+        {
+            "date": f"2021-02-{d:02d}",
+            "element": "TMIN",
+            "kind": "low",
+            "value": -20.0,
+            "margin": 15.0 - d * 0.1,
+        }
+        for d in range(1, 29)
+    ]
+    highs = [
+        {
+            "date": f"2024-06-{d:02d}",
+            "element": "TMAX",
+            "kind": "high",
+            "value": 40.0,
+            "margin": 3.0 - d * 0.1,
+        }
+        for d in range(1, 6)
+    ]
+    row = {
+        "detector": "records",
+        "area": "L",
+        "subject": "S1",
+        "subject_name": "N1",
+        "title": "Largest record margins in 2017 to 2026",
+        "evidence": {"records": lows + highs},
+    }
+    sec = _section(render_markdown([row], label="L", methods={"records": ""}), "records")
+    body = [ln for ln in sec.splitlines() if ln.startswith("| S1 |")]
+    assert len(body) == 25
+    assert sum(1 for ln in body if "| TMAX | high |" in ln) == 5  # all it has
+    assert sum(1 for ln in body if "| TMIN | low |" in ln) == 20  # the rest
+    assert "TMAX 5 of 5, TMIN 20 of 28" in sec
+    assert "degC for TMAX and TMIN" in sec
+
+
+def _trend_regional(label, **kw):
+    ev = {
+        "series": "frost_days",
+        "label": label,
+        "unit": "days",
+        "n_stations": 82,
+        "agree": 51,
+        "slope_per_decade": -2.2,
+        "n_composite_stations": 25,
+        "composite_window": [1963, 2025],
+        "median_station_slope_per_decade": -0.533,
+        "coherent": False,
+        "window_sensitivity": {"n_windows": 50, "same_sign": 27, "share_same_sign": 0.54},
+    }
+    ev.update(kw.pop("evidence", {}))
+    return {
+        "detector": "trend",
+        "area": "L",
+        "subject": "L",
+        "title": f"{label}: no coherent trend, composite -2.2 days per decade",
+        "p_value": 0.0105,
+        "q_value": 0.0277,
+        "holdout": "confirmed",
+        "evidence": ev,
+        **kw,
+    }
+
+
+def test_trend_regional_table_publishes_the_coherence_verdict_and_the_composite():
+    """51 of 82 stations agreeing reads as settled; the detector refused to
+    name a direction because only 27 of 50 windows agree, and the composite
+    was fitted on 25 stations, not 82."""
+    sec = _section(
+        render_markdown([_trend_regional("frost days")], label="L", methods={"trend": ""}), "trend"
+    )
+    assert "| 25 of 82, 1963-2025 | 51/82 | 27/50 | -0.533 | no | confirmed |" in sec
+    assert "Coherent is the detector's own verdict" in sec
+    assert "the 'Stations agree' denominator is the larger set" in sec
+    # trend.py gates the title on coherence AND a within-run BH bar, so a
+    # coherent series can still be 'not distinguishable from no trend'. The
+    # legend must not sell 'yes' as the detector naming a direction.
+    assert "'yes' is not the converse" in sec
+
+
+def test_trend_regional_detail_renders_but_never_contradicts_its_own_row():
+    sound = _trend_regional(
+        "annual precipitation",
+        detail="Composite of 4 stations, 1942-2025. Spatial halves: p = 0.000196 and p = 0.0074.",
+        evidence={"coherent": True, "agree": 27, "n_stations": 28},
+    )
+    # trend.py appends its station-coherence sentence to a window-only failure,
+    # where the same row shows 51 of 82 agreeing: not printable as it stands
+    contradictory = _trend_regional(
+        "frost days",
+        detail="Station trends: 51 of 82 with the composite's sign. Fewer than half the "
+        "stations trend the composite's way, so the direction is not a network signal.",
+    )
+    sec = _section(
+        render_markdown([sound, contradictory], label="L", methods={"trend": ""}), "trend"
+    )
+    assert "- **annual precipitation** Composite of 4 stations, 1942-2025." in sec
+    assert "Spatial halves: p = 0.000196" in sec
+    assert "Fewer than half the stations" not in sec
+    # the caveat itself still reaches the reader, from the row's own columns
+    assert "| 27/50 | -0.533 | no |" in sec
+
+
+def test_trend_per_station_notes_say_why_a_cell_is_blank():
+    regional = _trend_regional(
+        "annual mean daily high",
+        evidence={
+            "excluded": [
+                {
+                    "station_id": "USW00093993",
+                    "name": "FAYETTEVILLE DRAKE FLD",
+                    "reason": "TMAX: suspected break in 2020 (+1.0 C against neighbours);\n"
+                    "4 complete years after it, fewer than 30: excluded",
+                }
+            ],
+            "stations": [{"station_id": AIRPORT, "name": "FT SMITH RGNL AP", "slope": 0.4}],
+        },
+    )
+    sec = _section(render_markdown([regional], label="L", methods={"trend": ""}), "trend")
+    assert "Excluded from the composite" in sec
+    assert (
+        "- **USW00093993 FAYETTEVILLE DRAKE FLD** TMAX: suspected break in 2020 "
+        "(+1.0 C against neighbours); 4 complete years after it, fewer than 30: excluded" in sec
+    )
+
+
+def test_records_per_station_notes_carry_the_tested_detail():
+    tested = _records_station(
+        "USR0000OWIC",
+        "WICHITA OKLAHOMA",
+        "Record highs outnumber record lows 77 to 22 in 2017 to 2026",
+        detail="The years-before rule leaves only 2022-2026 of this window evaluable.",
+    )
+    descriptive = {
+        "detector": "records",
+        "area": "L",
+        "subject": "USC00349724",
+        "subject_name": "WISTER 3S",
+        "title": "Record highs and lows are balanced 3 to 3 in 2017 to 2026",
+        "detail": "A descriptive row's detail restates the table above it.",
+        "evidence": {"highs": 3, "lows": 3, "window_years": [2017, 2026]},
+    }
+    sec = _section(
+        render_markdown([tested, descriptive], label="L", methods={"records": ""}), "records"
+    )
+    assert (
+        "- **USR0000OWIC WICHITA OKLAHOMA** The years-before rule leaves only 2022-2026 "
+        "of this window evaluable." in sec
+    )
+    assert "A descriptive row's detail" not in sec
+
+
+def test_csv_carries_every_detail_on_one_line(tmp_path):
+    con = _con(tmp_path)
+    multiline = _f(
+        "seasonality",
+        COUNTY,
+        "Hail calendar",
+        detail="Line one.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |",
+        evidence={"event_type": "Hail"},
+    )
+    _seed(con)
+    write_findings(
+        con, [*seasonality_findings(), multiline], detector="seasonality", area=AREA.label
+    )
+    _, csv_path = write_report(con, AREA, out_root=tmp_path / "out")
+    with csv_path.open(newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert "detail" in CSV_COLUMNS
+    details = {r["detail"] for r in rows}
+    assert "Line one. | a | b | | --- | --- | | 1 | 2 |" in details  # one cell, one line
+    assert "Pooled over the open, untagged stations." in details
+    assert not any("\n" in d for d in details)
+
+
+def test_load_coverage_reads_the_decades_a_station_observed(tmp_path):
+    con = _con(tmp_path)
+    rows = [(AIRPORT, f"{y}-06-01", el) for y in (1992, 1999, 2021) for el in ("TMAX", "TMIN")]
+    rows += [(OZARK, "1985-06-01", "PRCP")]  # not a temperature: not coverage
+    for sid, day, el in rows:
+        con.execute(
+            "INSERT INTO daily_obs VALUES (?, ?, ?, 20.0, 'degC', NULL, NULL)", [sid, day, el]
+        )
+    cov = load_coverage(con, [AIRPORT, OZARK, ""])
+    assert cov[AIRPORT] == {"decades": {1990, 2020}, "first_year": 1992}
+    assert OZARK not in cov
+    assert load_coverage(con, []) == {}
+
+
+def test_write_report_asks_the_store_which_decades_were_evaluable(tmp_path):
+    """The wiring, end to end: write_report reads the years-before threshold off
+    the records findings and hands it to load_coverage, so the decade table can
+    say 'no record could be set here' instead of '0:0'. Without the threshold
+    every unit below still passes and the shipped report still lies."""
+    con = _con(tmp_path)
+    for y in (1990, 1991, 2010, 2011):  # a gap: the 2000s observe but never qualify
+        for d in (1, 2):
+            for el in ("TMAX", "TMIN"):
+                con.execute(
+                    "INSERT INTO daily_obs VALUES (?, ?, ?, 20.0, 'degC', NULL, NULL)",
+                    [AIRPORT, f"{y}-01-{d:02d}", el],
+                )
+    for el in ("TMAX", "TMIN"):
+        con.execute(
+            "INSERT INTO daily_obs VALUES (?, '2000-06-01', ?, 20.0, 'degC', NULL, NULL)",
+            [AIRPORT, el],
+        )
+    write_findings(
+        con,
+        [
+            _f(
+                "records",
+                AIRPORT,
+                "Record ratio by decade",
+                evidence={
+                    "by_decade": [
+                        {"decade": 1990, "highs": 0, "lows": 0},
+                        {"decade": 2000, "highs": 0, "lows": 0},
+                        {"decade": 2010, "highs": 1, "lows": 0},
+                    ]
+                },
+            ),
+            _f(
+                "records",
+                AIRPORT,
+                "Record highs outnumber record lows 1 to 0 in 2010 to 2011",
+                q_value=0.01,
+                evidence={"highs": 1, "lows": 0, "min_years_per_date": 2},
+            ),
+        ],
+        detector="records",
+        area=AREA.label,
+    )
+    md = write_report(con, AREA, out_root=tmp_path / "out")[0].read_text(encoding="utf-8")
+    row = next(ln for ln in md.splitlines() if ln.startswith(f"| {AIRPORT} | FT SMITH RGNL AP | n"))
+    assert row == f"| {AIRPORT} | FT SMITH RGNL AP | n/e | n/e | 1:0 |"
+
+
+def test_load_coverage_names_the_decades_a_record_could_be_set_in(tmp_path):
+    """records._evaluable in SQL: a calendar day counts once min_years_per_date
+    earlier years hold data on it. Jan 1 in 1990, 1991 and 2010, Jan 2 in 1990
+    and 1991, Jan 3 in 2000 alone: only 2010's Jan 1 has two earlier years on
+    its own calendar day, so only the 2010s are evaluable. The first-year rule
+    could not have said that -- 2000 is 60 years past the start and unevaluable
+    anyway, because what disqualifies it is the gap, not the start."""
+    con = _con(tmp_path)
+    days = [(1990, 1), (1990, 2), (1991, 1), (1991, 2), (2000, 3), (2010, 1)]
+    for y, d in days:
+        for el in ("TMAX", "TMIN"):
+            con.execute(
+                "INSERT INTO daily_obs VALUES (?, ?, ?, 20.0, 'degC', NULL, NULL)",
+                [AIRPORT, f"{y}-01-{d:02d}", el],
+            )
+    cov = load_coverage(con, [AIRPORT], min_years_per_date=2)
+    assert cov[AIRPORT]["decades"] == {1990, 2000, 2010}
+    assert cov[AIRPORT]["first_year"] == 1990
+    assert cov[AIRPORT]["evaluable_decades"] == {2010}
+    # Feb 29 folds onto Feb 28, so a leap Mar 1 shares its day with every other
+    # Mar 1 rather than drifting a slot: two Mar 1s behind the third makes it
+    # evaluable, which an unfolded ordinal day would miss.
+    for y in (2012, 2013, 2014):
+        con.execute(
+            "INSERT INTO daily_obs VALUES (?, ?, 'TMAX', 20.0, 'degC', NULL, NULL)",
+            [OZARK, f"{y}-03-01"],
+        )
+    assert load_coverage(con, [OZARK], min_years_per_date=2)[OZARK]["evaluable_decades"] == {2010}
+    # without the threshold the caller gets the cheap query and no claim at all
+    assert "evaluable_decades" not in load_coverage(con, [OZARK])[OZARK]
+
+
+def test_load_coverage_survives_a_store_without_daily_obs(tmp_path):
+    con = duckdb.connect(str(tmp_path / "empty.duckdb"))
+    assert load_coverage(con, [AIRPORT]) == {}
 
 
 # ------------------------------------- the shapes the detectors write today
@@ -1031,6 +1504,20 @@ def test_trend_reads_the_detector_shape():
             "pct_change": {"split_year": 1990, "pct": 13.2, "before": [1900, 1989]},
             "composite": {str(y): 0.5 for y in range(1900, 2026)},
             "stations": [{"station_id": AIRPORT, "name": "FT SMITH RGNL AP"}],
+            # the four the METHOD promises and the report used to drop: the
+            # composite is fitted on 4 of the 28 stations, not on all of them
+            "n_composite_stations": 4,
+            "composite_window": [1942, 2025],
+            "median_station_slope_per_decade": 27.655,
+            "coherent": True,
+            "window_sensitivity": {
+                "n_windows": 10,
+                "same_sign": 10,
+                "share_same_sign": 1.0,
+                "slope_min": 0.1312,
+                "slope_max": 0.1842,
+                "windows": [{"window": [1940, 2025], "slope_per_decade": 0.1349}],
+            },
         },
     }
     station = {
@@ -1068,7 +1555,8 @@ def test_trend_reads_the_detector_shape():
     md = render_markdown([regional, station], label="L", methods={"trend": ""})
     sec = _section(md, "trend")
     regional_row = (
-        "| annual precipitation | +13% | +18 mm/decade | 0.00212 | 0.0064 | 27/28 | confirmed |"
+        "| annual precipitation | +13% | +18 mm/decade | 0.00212 | 0.0064 | 4 of 28, 1942-2025 "
+        "| 27/28 | 10/10 | +27.7 | yes | confirmed |"
     )
     assert regional_row in sec
     header = (

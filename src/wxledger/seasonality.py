@@ -14,9 +14,21 @@ Design notes that are not obvious from the code:
 - The baseline is a ring of neighbouring counties (200 km, widened to 300, then
   the whole loaded state set), not the pooled states: the first ledger's
   "peaks earlier" findings were the Arkansas-versus-Oklahoma gradient.
-- The permutation null is drawn as a multivariate hypergeometric on per-grid-day
-  counts, which equals label shuffling but costs O(N) in C per draw with no
-  (n_perm x N) array; the n_perm densities are then one matrix product.
+- The permutation relabels EPISODES, not days. Storm days come in multi-day
+  spells (1.106 days per 3-day episode over 15,452 AR/OK hail county-days), so
+  a day-level relabelling draws a smoother null than the data can produce: in
+  simulation it rejects a true null at 0.028 to 0.108 as the clustering runs
+  from 1.07 to 1.26 days per episode. Relabelling whole blocks holds between
+  0.016 and 0.025 across that range, in two simulations of it built
+  independently. Conservative, and deliberately so, in two roughly equal
+  parts: the pooled neighbour ring, whose counties share outbreak days, and
+  the blocking itself, which cannot tell a spell from the adjacency one
+  season shape throws up by chance. Closing that needs a different null, not
+  a different unit.
+- The p floor 1/(n_perm + 1) is a resolution limit on BH: j tests tied at the
+  floor can reach no better than q = m / ((n_perm + 1) * j), so with m = 216
+  and n_perm = 2000 a single extreme county could never be named. run() sizes
+  a second, high-resolution pass from the family size (see FLOOR_HEADROOM).
 - The holdout chooses its window on the first half only and re-tests on the
   second half alone; choosing on the full sample and re-checking the sign
   "confirmed" pure noise 72 to 89 percent of the time.
@@ -26,6 +38,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import math
 from datetime import date, timedelta
 from typing import Any
 
@@ -47,6 +60,18 @@ RING_KM_WIDE = 300
 HOLDOUT_P = 0.1  # second-half permutation p the holdout must beat
 TITLE_Q = 0.05  # within-run BH q at or below which the title names the departure
 RATED_TORNADO = ("F1", "F2", "F3", "F4", "F5", "EF1", "EF2", "EF3", "EF4", "EF5")
+# Storm days at most this far apart are one episode, and the episode is what
+# the permutation relabels. Same convention as records.EPISODE_GAP_DAYS; kept
+# local so the two detectors can be tuned apart.
+EPISODE_GAP_DAYS = 3
+# Resolution of the second pass. A lone test can only be named when the p floor
+# sits below TITLE_Q / m, so the high-resolution n_perm is sized to put the
+# floor this many times below it; without headroom the +1 correction and Monte
+# Carlo noise decide the borderline case.
+FLOOR_HEADROOM = 5
+# A first-pass p within this factor of TITLE_Q / m is close enough to the gate
+# that the floor, not the evidence, may be what is holding it back.
+REFINE_FACTOR = 20
 
 METHOD = """\
 **Seasonality** asks whether one county's calendar of storm days for one event type differs \
@@ -81,12 +106,46 @@ effect size is the total variation distance TV = 0.5 * sum |f_county - f_neighbo
 grid, in percent: the share of the county's storm days that would have to move to another date \
 for its calendar to match the neighbours' (evidence: tv_percent). D = max \
 |f_county - f_neighbours| is kept in the evidence beside it. The p-value is a permutation test \
-on TV: the pooled days are relabelled county/neighbour n_perm times keeping both sample sizes \
-(drawn as a multivariate hypergeometric \
-on the per-day counts, which is the same null), and p = (1 + exceedances) / (n_perm + 1). TV \
-was chosen over D because it reads as a share of days and is less sensitive to one spike. A p \
-at the floor 1/(n_perm + 1) is a ceiling on the true p, not an estimate of it. The scan applies \
+on TV, and the thing it relabels is the storm EPISODE, not the storm day: within one county, \
+days at most 3 apart are one spell, and a spell is moved between the county and the neighbour \
+label whole. Each of the n_perm relabellings fills the county label with whole episodes drawn at \
+random until it holds the county's own number of storm days exactly, trimming the leading days \
+off one last spell only when no shorter one is left; p = (1 + exceedances) / (n_perm + 1). Storm \
+days come in spells (1.106 days per 3-day episode over 15,452 Arkansas and Oklahoma hail \
+county-days, 1.19 for Flood), and relabelling single days draws a null smoother \
+than the county's own calendar can be. Simulated on that measured hail season over 3,000 \
+draws at each setting, one county of about a hundred storm days against a forty-county ring, and \
+then repeated in a second simulation built independently of the first: relabelling days rejects a \
+true null at about 0.028, 0.045, 0.065 and 0.108 as the sample runs from 1.07 to 1.26 days per \
+episode, so its error rate is a function of how clustered the weather is; relabelling episodes \
+holds between 0.016 and 0.025 across the same range and does not track the clustering at all. \
+That is conservative, not exact, and two things make it so in roughly equal measure. One is the \
+neighbour ring: its counties share their outbreak days, and pooling them makes any relabelling \
+test on the pool cautious. The other is the blocking itself, which cannot tell a real spell from \
+the adjacency one season shape throws up by chance -- with the sharing switched off the day test \
+measures 0.056 to 0.059, around nominal, while the episode test still reads 0.024 to 0.033. \
+Closing that gap needs a different null, not a different unit. What the test costs is power, and \
+less than the calibration it buys: against a planted circular shift of the county's calendar the \
+episode test finds 74 to 95 percent of what the day test finds (a 10-day shift 0.29 against 0.39 \
+in one simulation and 0.16 against 0.25 in the other, a 20-day shift 0.89 against 0.94 and 0.68 \
+against 0.78). The absolute rate depends on the sample and on how the departure is planted; the \
+retained share is what the two simulations agree on. \
+TV was chosen over D because it reads as a share of days and is less \
+sensitive to one spike. A p at the floor 1/(n_perm + 1) is a ceiling on the true p, not an \
+estimate of it, and the detail line writes it as 'p <= ...' when it is. The scan applies \
 Benjamini-Hochberg across every test in the run and sets q.
+
+*Resolution.* The floor also limits what BH can resolve: j tests tied at 1/(n_perm + 1) out of m \
+reach no better than q = m / ((n_perm + 1) * j), so at m = 216 tests and n_perm = 2000 a single \
+county, however extreme, could not be named however strong its evidence. Every test is therefore \
+run once at n_perm relabellings, and any test whose p lands within a factor of 20 of the \
+TITLE_Q / m a lone test would need, or on the first pass's floor, is then re-run at \
+5 * m / TITLE_Q relabellings, which puts the floor five times below that requirement. A run \
+small enough that the first pass already resolves the gate -- fewer than n_perm / 100 tests -- \
+gets no second pass at all. The holdout is never re-run: it needs no resolution past 0.1. Each \
+finding records the count it was judged on. The second pass is capped (100,000 relabellings by \
+default), so past about 5,000 tests in one run the gate is resolution-limited again and the cap \
+has to be raised with the family.
 
 *Departure window.* The contiguous run of days around the largest difference where the \
 difference keeps its sign and exceeds half its peak, reported as a county excess or deficit. \
@@ -98,15 +157,19 @@ alone and 21 against Oklahoma alone.
 *Split-sample holdout.* The record is split by year: 2000 for tornadoes, the median year of the \
 county's storm days otherwise. The departure window and its sign are chosen on the first half \
 alone. On the second half alone, the sign of (county - neighbours) at the first-half peak day \
-must agree, and a permutation test with n_perm / 2 relabellings on the second half must give \
-p < 0.1. Both are needed for 'confirmed'. 'unconfirmed' carries the reason: 'too few events' \
-when either half has fewer than 10 storm days on the county or the neighbour side, else 'sign' \
-or 'p'. Sign agreement alone was rejected: it confirms pure noise about half the time.
+must agree, and a permutation test with half the first pass's relabellings on the second half \
+must give p < 0.1; the high-resolution second pass re-measures the full-sample p only and never \
+the holdout, which needs no resolution past 0.1, so a finding's two counts differ and the \
+evidence records both. Both are needed for 'confirmed'. 'unconfirmed' carries the reason: 'too \
+few events' when either half has fewer than 10 storm days on the county or the neighbour side, \
+else 'sign' or 'p'. Sign agreement alone was rejected: it confirms pure noise about half the time.
 
 *Titles.* A test whose within-run q is at most 0.05 is titled from the tested feature, the \
 departure window: 'more (or fewer) storm days than its neighbours from Mar 20 to Apr 18'. Every \
-other test is titled 'calendar matches its neighbours'. Baseline wording names the rule: 'its \
-neighbours within 200 km' (or 300 km), or 'the rest of <states>' on fallback.
+other test is titled 'calendar not separable from its neighbours', which is what failing to \
+reject means; it is not a claim that the two calendars agree, and a q of 0.06 says almost \
+nothing either way. Baseline wording names the rule: 'its neighbours within 200 km' (or 300 km), \
+or 'the rest of <states>' on fallback.
 
 *Calendar finding.* One per county: distinct storm days per type and month, expressed as days \
 per year over the years the loaded record covers for that type, beside the median neighbouring \
@@ -253,6 +316,123 @@ def doy_label(doy: int) -> str:
     return f"{d:%b} {d.day}"
 
 
+def episode_ids(
+    dates: np.ndarray,
+    groups: np.ndarray | None = None,
+    *,
+    gap_days: int = EPISODE_GAP_DAYS,
+) -> np.ndarray:
+    """Episode label per row: within one group, days at most gap_days apart are
+    one spell. Labels are 0..n_episodes-1 in the caller's row order.
+
+    `groups` is the county each (county, day) pair belongs to. It matters: the
+    baseline pools forty counties onto the same outbreak dates, and treating
+    that as one series would merge a whole spring into one episode.
+    """
+    d = np.asarray(dates, dtype="datetime64[D]").astype(np.int64)
+    if d.size == 0:
+        return np.zeros(0, dtype=np.int64)
+    if groups is None:
+        g = np.zeros(d.size, dtype=np.int64)
+    else:
+        g = np.unique(np.asarray(groups), return_inverse=True)[1].astype(np.int64).ravel()
+    order = np.lexsort((d, g))
+    ds, gs = d[order], g[order]
+    start = np.empty(d.size, dtype=bool)
+    start[0] = True
+    start[1:] = (gs[1:] != gs[:-1]) | ((ds[1:] - ds[:-1]) > gap_days)
+    out = np.empty(d.size, dtype=np.int64)
+    out[order] = np.cumsum(start) - 1
+    return out
+
+
+def _pooled_labels(county_blocks: np.ndarray, baseline_blocks: np.ndarray) -> np.ndarray:
+    """One 0..B-1 label space over both samples, compacted so unused labels
+    (a holdout half sees only part of each side's episodes) cost nothing."""
+    ci = np.unique(np.asarray(county_blocks), return_inverse=True)[1].astype(np.int64).ravel()
+    bi = np.unique(np.asarray(baseline_blocks), return_inverse=True)[1].astype(np.int64).ravel()
+    offset = int(ci.max()) + 1 if ci.size else 0
+    return np.concatenate([ci, bi + offset])
+
+
+def _block_draw_counts(
+    lab: np.ndarray,
+    doys: np.ndarray,
+    n_c: int,
+    n_grid: int,
+    size: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """(size x n_grid) per-day counts of `size` block relabellings.
+
+    Each draw shuffles the pooled episodes and hands them to the county label
+    in that order while they fit inside the county's own day budget, then tops
+    the budget up: first from spare single-day episodes, and when the pool has
+    none left, from the leading days of a spare spell. Only the last day or two
+    of a draw is constrained that way, so multi-day spells are drawn
+    essentially uniformly, and every draw holds exactly the county's number of
+    storm days. That last fallback is not decoration: on the real Van Buren
+    selection 0.4 percent of relabellings ran out of spare singletons, and a
+    pool whose spells are all long (a baseline whose episodes were not grouped
+    per county, say) can empty a draw altogether, whereupon cc.sum() is 0, the
+    density is 0/0, and the relabelling drops out of the exceedance count
+    silently and anti-conservatively.
+
+    Only the first n_c episodes of the shuffle are ever needed, since every
+    episode holds at least one day, and drawing that prefix rather than
+    permuting all of them is most of what makes this affordable: 139 us a draw
+    against 401 for a 3,300-episode pool. The days of the chosen episodes are
+    gathered by offset out of a block-sorted copy rather than by masking the
+    whole pooled sample, which is the rest of it.
+    """
+    n_blocks = int(lab.max()) + 1 if lab.size else 0
+    out = np.zeros((size, n_grid), dtype=float)
+    if n_blocks == 0:
+        return out
+    order = np.argsort(lab, kind="stable")
+    lab_s, doy_s = lab[order], doys[order]
+    sizes = np.bincount(lab_s, minlength=n_blocks)
+    starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+    singleton = sizes == 1
+    k_max = min(n_blocks, n_c)
+    for i in range(size):
+        # replace=False keeps the default shuffle=True: the ORDER has to be
+        # random too, not just the set, or the prefix is not a random prefix.
+        pick = rng.choice(n_blocks, size=k_max, replace=False)
+        s = sizes[pick]
+        cs = np.cumsum(s)
+        k = int(np.searchsorted(cs, n_c, side="right"))
+        short = n_c - (int(cs[k - 1]) if k else 0)
+        take, ts = pick[:k], s[:k]
+        if short > 0:
+            spare = pick[k:]
+            extra = spare[singleton[spare]][:short]
+            take = np.concatenate([take, extra])
+            ts = np.concatenate([ts, np.ones(extra.size, dtype=ts.dtype)])
+            short -= int(extra.size)
+            if short > 0:
+                # No spare singleton left to close the budget. Take the
+                # leading days of the next spare spells instead. The spares
+                # always hold enough days (the pool is the county's days plus
+                # the baseline's, and only n_c blocks were drawn from it), so
+                # this branch always finishes; without it the draw is either
+                # short of the county's size or -- when every spell is longer
+                # than the whole budget -- empty, and an empty draw divides by
+                # zero downstream and vanishes from the exceedance count.
+                rest = spare[~singleton[spare]]
+                need = int(np.searchsorted(np.cumsum(sizes[rest]), short, side="left")) + 1
+                rest, rs = rest[:need], sizes[rest[:need]].copy()
+                rs[-1] -= int(rs.sum()) - short
+                take = np.concatenate([take, rest])
+                ts = np.concatenate([ts, rs.astype(ts.dtype)])
+        if ts.size == 0:
+            continue
+        ends = np.cumsum(ts)
+        idx = np.repeat(starts[take] - (ends - ts), ts) + np.arange(int(ends[-1]))
+        out[i] = np.bincount(doy_s[idx] - 1, minlength=n_grid)
+    return out
+
+
 def permutation_test(
     county: np.ndarray,
     baseline: np.ndarray,
@@ -260,29 +440,52 @@ def permutation_test(
     *,
     n_perm: int,
     rng: np.random.Generator,
+    county_blocks: np.ndarray | None = None,
+    baseline_blocks: np.ndarray | None = None,
+    batch: int = 4096,
 ) -> tuple[float, float, float]:
     """(TV, D, p) with p from a label permutation on TV.
 
-    The pooled sample is relabelled n_perm times keeping both sizes; p carries
-    the +1 correction so it is never 0. TV and D depend on the samples only
-    through their per-grid-day counts, and under a uniform relabelling the
-    county's count vector is exactly multivariate hypergeometric (colours =
-    pooled counts per day, draw = county_n). Drawing that directly is the same
-    null as shuffling the pooled labels but costs O(N) in C per relabelling
-    with no (n_perm x N) array, so a 20,000-day baseline runs in tens of
-    milliseconds. The n_perm draws then need one (n_perm x 365) @ (365 x 365)
-    product.
+    The pooled sample is relabelled n_perm times keeping the county's size; p
+    carries the +1 correction so it is never 0.
+
+    The exchangeable unit is the EPISODE when block labels are given: storm
+    days arrive in spells, so relabelling single days draws a null whose
+    densities are smoother than any real county's and the test rejects a true
+    null at a rate that tracks the clustering (0.028 to 0.108 as a simulated
+    county goes from 1.06 to 1.27 days per 3-day episode) instead of the
+    nominal 0.05. Whole blocks are dealt to the county label until its day
+    budget is full, which holds that rate at 0.020 to 0.025 over the same
+    range: conservative, and no longer a function of the dependence.
+
+    With no blocks every day is its own unit, which is the plain label shuffle:
+    TV and D then depend on the samples only through their per-grid-day counts
+    and the county's count vector is exactly multivariate hypergeometric
+    (colours = pooled counts per day, draw = county_n), so it is drawn directly
+    at O(N) in C per relabelling with no (n_perm x N) array. Both paths finish
+    with one (n_perm x 365) @ (365 x 365) product per batch.
     """
     n_c, n_b = int(county.size), int(baseline.size)
     n = kernel.shape[0]
-    total = np.bincount(np.concatenate([county, baseline]).astype(np.int64) - 1, minlength=n)
-    diff_obs = density(county, kernel) - density(baseline, kernel)
+    c = np.asarray(county, dtype=np.int64)
+    b = np.asarray(baseline, dtype=np.int64)
+    total = np.bincount(np.concatenate([c, b]) - 1, minlength=n)
+    diff_obs = density(c, kernel) - density(b, kernel)
     tv_obs = 0.5 * float(np.abs(diff_obs).sum())
     d_obs = float(np.abs(diff_obs).max())
-    cc = rng.multivariate_hypergeometric(total, n_c, size=n_perm, method="count").astype(float)
-    diff = (cc / n_c - (total - cc) / n_b) @ kernel
-    tv = 0.5 * np.abs(diff).sum(axis=1)
-    exceed = int((tv >= tv_obs - 1e-12).sum())
+    if county_blocks is None or baseline_blocks is None:
+        cc = rng.multivariate_hypergeometric(total, n_c, size=n_perm, method="count").astype(float)
+        diff = (cc / n_c - (total - cc) / n_b) @ kernel
+        exceed = int((0.5 * np.abs(diff).sum(axis=1) >= tv_obs - 1e-12).sum())
+        return tv_obs, d_obs, (1 + exceed) / (n_perm + 1)
+    lab = _pooled_labels(county_blocks, baseline_blocks)
+    doys = np.concatenate([c, b])
+    exceed = 0
+    for start in range(0, n_perm, batch):
+        cc = _block_draw_counts(lab, doys, n_c, n, min(batch, n_perm - start), rng)
+        bb = total - cc
+        diff = (cc / cc.sum(axis=1, keepdims=True) - bb / bb.sum(axis=1, keepdims=True)) @ kernel
+        exceed += int((0.5 * np.abs(diff).sum(axis=1) >= tv_obs - 1e-12).sum())
     return tv_obs, d_obs, (1 + exceed) / (n_perm + 1)
 
 
@@ -335,6 +538,8 @@ def holdout_check(
     split_year: int,
     n_perm: int,
     rng: np.random.Generator,
+    c_blocks: np.ndarray | None = None,
+    b_blocks: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Split-sample holdout (see METHOD).
 
@@ -361,7 +566,15 @@ def holdout_check(
     diff2 = density(c_doys[~cm], kernel) - density(b_doys[~bm], kernel)
     sign2 = "excess" if diff2[idx] > 0 else ("deficit" if diff2[idx] < 0 else None)
     n2 = max(1, n_perm // 2)
-    tv2, _d2, p2 = permutation_test(c_doys[~cm], b_doys[~bm], kernel, n_perm=n2, rng=rng)
+    tv2, _d2, p2 = permutation_test(
+        c_doys[~cm],
+        b_doys[~bm],
+        kernel,
+        n_perm=n2,
+        rng=rng,
+        county_blocks=None if c_blocks is None else c_blocks[~cm],
+        baseline_blocks=None if b_blocks is None else b_blocks[~bm],
+    )
     first.update(window=w1, sign=w1["sign"])
     second.update(
         sign=sign2, p_value=round(float(p2), 6), tv_percent=round(100 * tv2, 2), n_perm=n2
@@ -412,29 +625,55 @@ def compare_calendars(
     event_type: str,
     n_perm: int,
     rng: np.random.Generator,
+    baseline_groups: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Everything the finding reports about one (county, type) pair, as plain
     Python values ready for the evidence JSON. Dates are distinct storm days
-    (county) and distinct county-days (baseline)."""
+    (county) and distinct county-days (baseline); baseline_groups is the county
+    each baseline pair came from, and None means they all came from one."""
     c_doys, b_doys = doy365(county_dates), doy365(baseline_dates)
     c_years, b_years = years_of(county_dates), years_of(baseline_dates)
+    c_blocks = episode_ids(county_dates)
+    b_blocks = episode_ids(baseline_dates, baseline_groups)
     f_c, f_b = density(c_doys, kernel), density(b_doys, kernel)
-    tv_obs, d_obs, p = permutation_test(c_doys, b_doys, kernel, n_perm=n_perm, rng=rng)
+    tv_obs, d_obs, p = permutation_test(
+        c_doys,
+        b_doys,
+        kernel,
+        n_perm=n_perm,
+        rng=rng,
+        county_blocks=c_blocks,
+        baseline_blocks=b_blocks,
+    )
     peak_c, peak_b = int(f_c.argmax()) + 1, int(f_b.argmax()) + 1
     window = departure_window(f_c - f_b)
     split = TORNADO_SPLIT_YEAR if event_type == "Tornado" else int(np.median(c_years))
     holdout = holdout_check(
-        c_doys, c_years, b_doys, b_years, kernel, split_year=split, n_perm=n_perm, rng=rng
+        c_doys,
+        c_years,
+        b_doys,
+        b_years,
+        kernel,
+        split_year=split,
+        n_perm=n_perm,
+        rng=rng,
+        c_blocks=c_blocks,
+        b_blocks=b_blocks,
     )
     return {
         "county_n": int(c_doys.size),
         "baseline_n": int(b_doys.size),
+        "county_episodes": int(np.unique(c_blocks).size),
+        "baseline_episodes": int(np.unique(b_blocks).size),
+        "episode_gap_days": int(EPISODE_GAP_DAYS),
+        "n_perm": int(n_perm),
+        "p_at_floor": bool(p <= 1.0 / (n_perm + 1) + 1e-15),
         # TV in percent: the share of the county's storm days that would have
         # to move to another date to match the neighbours. The report reads
         # this key, 'baseline_label' and the per-type 'months' by name.
         "tv_percent": round(100 * tv_obs, 2),
         "D": round(d_obs, 6),
-        "p_value": round(float(p), 6),
+        "p_value": round(float(p), 8),
         "peak_doy_county": peak_c,
         "peak_doy_baseline": peak_b,
         "peak_county": doy_label(peak_c),
@@ -542,9 +781,12 @@ def _baseline_days(
     fips: str,
     types: list[str],
     ring: dict[str, float],
-) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """{type: (km of each pair's county from the target, pair dates)} over every
-    other county of the loaded states; the ring rule masks by km afterwards."""
+) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """{type: (km of each pair's county from the target, that county's fips,
+    pair dates)} over every other county of the loaded states; the ring rule
+    masks by km afterwards. The fips column is what the permutation groups
+    days into episodes by: two counties hit on the same outbreak day are two
+    episodes, not one."""
     if not types or not ring:
         return {}
     fips_list = list(ring)
@@ -555,7 +797,7 @@ def _baseline_days(
     for t in types:
         m = cols["t"] == t
         order = np.argsort(cols["d"][m], kind="stable")
-        out[t] = (km_all[m][order], cols["d"][m][order])
+        out[t] = (km_all[m][order], cols["f"][m][order], cols["d"][m][order])
     return out
 
 
@@ -647,7 +889,11 @@ def _title(info: dict[str, Any], etype: str, res: dict[str, Any], label: str, na
             f"{etype} in {info['short']}, {info['state']}: {word} storm days than {label} "
             f"from {w['begin']} to {w['end']}"
         )
-    return f"{etype} in {info['short']}, {info['state']}: calendar matches {label}"
+    # Not "calendar matches": failing to reject is not evidence of agreement,
+    # and at q 0.06 the test has said almost nothing. The old wording asserted
+    # the opposite of its own evidence on the two Arkansas findings whose p sat
+    # at the permutation floor.
+    return f"{etype} in {info['short']}, {info['state']}: calendar not separable from {label}"
 
 
 def _test_finding(
@@ -660,7 +906,6 @@ def _test_finding(
     meta: dict[str, Any],
     zone_share: float,
     q_within_run: float,
-    n_perm: int,
     seed: int,
     bandwidth_days: float,
 ) -> Finding:
@@ -678,13 +923,21 @@ def _test_finding(
             f"second half {'disagrees' if h['reason'] == 'sign' else 'agrees'} in sign, "
             f"p {h['second']['p_value']:.3f}: unconfirmed ({h['reason']})"
         )
+    # A p at the floor is a ceiling on the true p; printing it as an estimate
+    # invites the reader to compare it with one that is not censored.
+    p_text = (
+        f"p <= {res['p_value']:.6f} (the permutation floor)"
+        if res.get("p_at_floor")
+        else f"p {res['p_value']:.4f}"
+    )
     detail = (
         f"{res['county_n']} {event_type} days in {info['full']}, {info['state']} "
-        f"({res['years_county'][0]}-{res['years_county'][1]}) against {res['baseline_n']} "
+        f"({res['years_county'][0]}-{res['years_county'][1]}) in "
+        f"{res['county_episodes']} episodes against {res['baseline_n']} "
         f"county-days in {meta['n_counties']} counties ({label}, "
         f"{res['years_baseline'][0]}-{res['years_baseline'][1]}); era {era_label(event_type)}. "
         f"TV {res['tv_percent']:.1f}% of days displaced (D {res['D']:.4f}), "
-        f"p {res['p_value']:.4f} from {n_perm} "
+        f"{p_text} from {res['n_perm']} episode "
         f"relabellings; county peaks {res['peak_county']}, neighbours {res['peak_baseline']} "
         f"({abs(shift)} days {direction}, descriptive); largest departure a county {w['sign']} "
         f"from {w['begin']} to {w['end']}; split-sample holdout at {h['split_year']}: {h_text}."
@@ -698,7 +951,6 @@ def _test_finding(
         "baseline_label": label,
         "zone_share": round(zone_share, 3),
         "q_within_run": round(float(q_within_run), 6),
-        "n_perm": int(n_perm),
         "seed": int(seed),
         "bandwidth_days": float(bandwidth_days),
         **res,
@@ -826,6 +1078,78 @@ def _calendar_finding(
     )
 
 
+def refined_n_perm(m: int, n_perm: int, n_perm_max: int) -> int:
+    """Relabellings the second pass needs so a lone test can reach TITLE_Q.
+
+    j tests tied at the floor 1/(n_perm + 1) get q = m / ((n_perm + 1) * j)
+    from BH, so at m = 216 and n_perm = 2000 the best a single test can do is
+    0.108 and the best two tied tests can do is 0.054: the Arkansas run had
+    exactly two, and both were titled as matches. FLOOR_HEADROOM puts the floor
+    five times below the TITLE_Q / m a lone test needs. Capped, and never below
+    the first pass, so a small family does not pay for a large one's problem.
+    """
+    if m <= 0:
+        return n_perm
+    want = math.ceil(FLOOR_HEADROOM * m / TITLE_Q)
+    return max(int(n_perm), min(int(n_perm_max), want))
+
+
+def refine_threshold(m: int, n_perm: int) -> float:
+    """First-pass p at or below which a test is re-run at high resolution.
+
+    A test can only be named at BH rank 1 when its p is at most TITLE_Q / m, so
+    anything within REFINE_FACTOR of that is a candidate: at n_perm = 2000 and
+    m = 216 that is nine exceedances or fewer, and nine exceedances in 2,000 is
+    consistent with a true p under TITLE_Q / m. Everything above it is far
+    enough from the gate that more relabellings cannot move its title. A test
+    sitting on the first pass's own floor is a candidate whatever m is, or a
+    family large enough to push TITLE_Q / m under that floor would refine
+    nothing and the gate would be unreachable again for exactly the runs that
+    need it most.
+    """
+    return max(REFINE_FACTOR * TITLE_Q / max(int(m), 1), 1.0 / (n_perm + 1))
+
+
+def _refine(
+    tests: list[dict[str, Any]],
+    kernel: np.ndarray,
+    *,
+    n_perm: int,
+    n_perm_max: int,
+    seed: int,
+) -> list[int]:
+    """Re-run, at high resolution, the tests the p floor could be holding back.
+
+    Mutates the candidates' res in place and returns their indices; the holdout
+    is not re-run, since HOLDOUT_P is 0.1 and the first pass already resolves
+    that by two orders of magnitude.
+    """
+    m = len(tests)
+    high = refined_n_perm(m, n_perm, n_perm_max)
+    if m == 0 or high <= n_perm:
+        return []
+    near = refine_threshold(m, n_perm)
+    done = []
+    for i, t in enumerate(tests):
+        if t["res"]["p_value"] > near:
+            continue
+        res, etype = t["res"], t["event_type"]
+        _tv, _d, p = permutation_test(
+            t["county_doys"],
+            t["baseline_doys"],
+            kernel,
+            n_perm=high,
+            rng=_rng(seed, t["fips"], f"{etype}|refine"),
+            county_blocks=t["county_blocks"],
+            baseline_blocks=t["baseline_blocks"],
+        )
+        res["p_value"] = round(float(p), 8)
+        res["n_perm"] = int(high)
+        res["p_at_floor"] = bool(p <= 1.0 / (high + 1) + 1e-15)
+        done.append(i)
+    return done
+
+
 def run(
     con: duckdb.DuckDBPyConnection,
     sel: Any,
@@ -833,13 +1157,19 @@ def run(
     min_events: int = 30,
     min_baseline: int = 200,
     n_perm: int = 2000,
+    n_perm_max: int = 100_000,
     bandwidth_days: float = 15,
     seed: int = 0,
 ) -> list[Finding]:
     """One calendar finding per county plus one tested finding per (county,
     type) with enough storm days on both sides. p_values are raw; the scan
     applies FDR (the within-run BH here decides wording only). sel is
-    duck-typed: .counties, .states, .area.label."""
+    duck-typed: .counties, .states, .area.label.
+
+    Two passes: every test at n_perm, then the handful whose p landed near the
+    resolution the title gate needs re-run at refined_n_perm(). Without the
+    second pass the family size alone can stop any single county being named.
+    """
     area = sel.area.label
     states = list(dict.fromkeys(sel.states))
     kernel = kernel_matrix(bandwidth_days)
@@ -872,7 +1202,12 @@ def run(
         base = _baseline_days(con, fips, to_test, ring)
         my_tests: list[int] = []
         for t in to_test:
-            km, dates = base.get(t, (np.zeros(0), np.zeros(0, dtype="datetime64[D]")))
+            empty: tuple[np.ndarray, np.ndarray, np.ndarray] = (
+                np.zeros(0),
+                np.zeros(0, dtype=object),
+                np.zeros(0, dtype="datetime64[D]"),
+            )
+            km, b_fips, dates = base.get(t, empty)
             mask, meta = choose_baseline(km, ring, min_baseline)
             if mask is None:
                 status[t] = "baseline too small"
@@ -888,6 +1223,7 @@ def run(
                 event_type=t,
                 n_perm=n_perm,
                 rng=_rng(seed, fips, t),
+                baseline_groups=b_fips[mask],
             )
             my_tests.append(len(tests))
             tests.append(
@@ -897,6 +1233,20 @@ def run(
                     "res": res,
                     "meta": meta,
                     "zone_share": cal[t]["n_zone"] / cal[t]["n_rows"],
+                    # Kept for the second pass, because the alternative is
+                    # re-querying the store per candidate. What is kept is the
+                    # four int64 arrays the permutation actually needs, not the
+                    # dates and the county-fips column they came from: DuckDB
+                    # hands back fips as a numpy object array whose strings are
+                    # a separate 46-byte object per row, so holding those for
+                    # every test cost 33 MB of the Arkansas run's 38 and would
+                    # be gigabytes nationwide. This form is 10 MB for the same
+                    # run and saves the second pass recomputing them.
+                    "fips": fips,
+                    "county_doys": doy365(county_days[t]),
+                    "baseline_doys": doy365(dates[mask]),
+                    "county_blocks": episode_ids(county_days[t]),
+                    "baseline_blocks": episode_ids(dates[mask], b_fips[mask]),
                 }
             )
         nb_ring = _calendar_ring(ring)
@@ -919,6 +1269,7 @@ def run(
                 my_tests,
             )
         )
+    _refine(tests, kernel, n_perm=n_perm, n_perm_max=n_perm_max, seed=seed)
     qs = benjamini_hochberg([t["res"]["p_value"] for t in tests])
     out: list[Finding] = []
     for cal_finding, idxs in per_county:
@@ -935,7 +1286,6 @@ def run(
                     meta=t["meta"],
                     zone_share=t["zone_share"],
                     q_within_run=qs[i],
-                    n_perm=n_perm,
                     seed=seed,
                     bandwidth_days=bandwidth_days,
                 )

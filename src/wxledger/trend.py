@@ -25,6 +25,7 @@ import duckdb
 import numpy as np
 
 from wxledger import homogeneity
+from wxledger.fdr import benjamini_hochberg
 from wxledger.findings import Finding
 
 DETECTOR = "trend"
@@ -39,6 +40,9 @@ MIN_SIDE_YEARS = 10  # composite years each side of SPLIT_YEAR, else the span is
 HALF_P = 0.1  # each spatial half must reach this MK p for 'confirmed'
 WINDOW_AGREEMENT = 2 / 3  # share of balanced windows that must share the sign
 WINDOW = 30  # first / last window for the descriptive means
+TITLE_Q = 0.05  # within-run BH q at or below which the title may name a direction
+BLOCK = 8  # years per block in the circular block permutation; see METHOD
+N_PERM = 2000  # permutations behind the composite p-value
 
 # name -> how the annual value is formed. 'min_days' is the day count a year
 # needs to be complete; 'kind' picks the title and effect-size wording.
@@ -145,40 +149,86 @@ covering that window join the composite; the rest still contribute their own tre
 to the coherence count (`in_composite` marks which is which, `composite_window`
 gives the window, `n_composite_stations` the smaller count).
 
-This matters more than it sounds. Over all 214 Arkansas stations the old
-whole-record composite ran 1888 to 2025 with the roster swinging between 4 and 138
-stations, so its year-to-year variance came from who was reporting rather than from
-the weather: Mann-Kendall returned p = 0.22 while 136 of 170 stations were
-individually rising. On the balanced panel the same data give p = 0.002.
+This matters more than it sounds. Across the 170 Arkansas stations that qualify for
+annual precipitation the old whole-record composite ran 1888 to 2025 with the roster
+swinging between 4 and 138 stations, so its year-to-year variance came from who was
+reporting rather than from the weather: Mann-Kendall returned p = 0.19 while 136 of
+those stations were individually rising. On the balanced panel -- 1956 to 2025, the
+27 stations covering it -- the same data give Mann-Kendall p = 0.017. That is the
+panel being fixed, not the finding being made significant: the p this detector
+reports for it is the block permutation's, 0.034, which after the within-run
+correction lands at q = 0.053 and leaves the title with no verb.
 
 **Window sensitivity.** Every balanced window is a defensible choice and they do not
 agree, because multidecadal wet and dry regimes and the mid-century cool period are
 longer than a short window. On Arkansas nightly lows the composite slope runs from
-+0.03 C per decade starting in 1900 to +0.24 starting in 1960, with p from 0.10 to
-3e-7 on the same stations; Oklahoma precipitation changes sign between a 1950 and a
-1990 start. So the detector evaluates every window, publishes the spread
-(`window_sensitivity`: the per-window rows, the share agreeing in sign with the
-primary, and the slope and p range), and requires two thirds of the windows to share
-the primary's sign before the title will name a direction. Arkansas frost days pass
-the station coherence test and fail this one (27 of 50 windows), and the title says
-so. A single window's p is still what enters the FDR step; the spread is what tells
-a reader how much to trust it.
++0.006 C per decade starting in 1900, where Mann-Kendall gives p = 0.77, to +0.25
+starting in 1960, where it gives 3e-7; across all 50 start years p reaches 0.97 at its
+worst. 5 of Oklahoma precipitation's 64 windows change its sign, all of them starting
+in 1979 or later. So the detector refits on every balanced start year -- the end year
+is always the panel's last, so a window like 1950-1990 is never formed -- publishes the
+spread (`window_sensitivity`: the per-window rows, the share agreeing in sign with the
+primary, and the slope and p range), and requires two thirds of those windows to share
+the primary's sign before the title will name a direction. Arkansas frost days pass the
+station coherence test and fail this one (27 of 50 windows), and the title and the
+detail both say which test failed. Only the primary window's composite is tested: the
+`p_value` that enters the FDR step is the permutation p described below, not any of the
+`mk_p` values in the per-window rows, which are there to show the spread.
 
 Within the window each station's values are standardized against its own mean and
 standard deviation (for PRCP the ratio value / station mean as well), and the
 values are averaged across stations year by year, using only years with at least
-three stations. The p-value is a circular block bootstrap: blocks of five
-consecutive years are resampled to build a null with the same short-range memory
-but no trend, because Mann-Kendall assumes independent years and wet regimes run
-for several. It is the more conservative of the two (0.007 against MK's 0.002 on
-the Arkansas precipitation composite) and it is the one p-value per series that
-enters the FDR step. The effect size is the composite's Theil-Sen slope per decade in natural
-units: for precipitation the median station mean times the slope of the ratio
-composite (mm per decade); for temperatures and day counts the mean station
-standard deviation times the slope of the standardized composite (degC or days per
-decade). For PRCP series a percent change is also given: the mean ratio from 1990
-onward against the mean before it when both sides have at least ten composite
-years, otherwise the two halves of the composite's span.
+three stations. **The p-value is a circular block permutation** of the standardized
+composite: a random rotation of the series is cut into blocks of eight consecutive
+years and the blocks are shuffled, which keeps the short-range memory while
+destroying the trend, because Mann-Kendall assumes independent years and wet regimes
+run for several. Every year appears exactly once.
+
+Until 2026-09-05 the blocks were drawn with replacement instead, and about 35 percent
+of a resample's positions then held a duplicated year. A duplicated pair contributes a
+pairwise slope of exactly zero, Theil-Sen is the median of those slopes, and the null
+collapsed toward it. Over a grid of AR(1) series with no trend at all (lag-1 0, 0.2,
+0.4 and 0.6, lengths 60 and 70) that null sat at exactly zero in 8 to 15 percent of
+draws, had a mean p of 0.38 where a valid test gives 0.50, and rejected a true null at
+0.101 [0.089, 0.115] over 2000 series while claiming 0.05. The permutation reuses every
+year exactly once, so it has no duplicated pair and no atom at zero, and over the same
+grid (8000 series) it rejects at 0.059 [0.054, 0.064] with a mean p of 0.48.
+
+**That is most of the error, not all of it**, and what is left is entirely at the
+autocorrelated end of the grid. Pooled over lag-1 0 and 0.2 the rate is 0.045 [0.039,
+0.051], which is nominal; pooled over 0.4 and 0.6 it is 0.073 [0.065, 0.081]. The 18
+composites this ledger tests have a Theil-Sen-detrended lag-1 of 0.11 on average and
+0.37 at worst, so they sit at the calibrated end -- but a composite whose memory runs
+longer than that still gets a p about half again too small, and the q built on it
+inherits that. Read a trend q near the threshold on a visibly persistent series as
+optimistic by that much. Eight years is where the rate stops improving rather than an
+optimum: block 10 measures 0.056 [0.050, 0.063] over the same grid, the same rate
+inside the noise, and it costs real power, because a block is shuffled whole and
+whatever trend runs inside it survives into the null -- a 70-year straight line scores
+p = 0.025 against its own permutation null at block 8 and 0.093 at block 10. Block 5
+is more powerful still (that line scores 0.0005) and less calibrated (0.074 [0.063,
+0.086]).
+
+The change gives back power the old test had borrowed: on the ledger this replaced, the
+recomputed p is larger on 16 of the 18 tested composites (median 1.5 times) and smaller
+on the two strongest, so the old error did not run one way. Whether this p or
+Mann-Kendall's is the larger is data-dependent too -- the permutation is larger on 14
+of those 18 -- so the composite's MK p is published beside it (`composite_mk_p`)
+rather than asserted here.
+
+The p-value, `composite_slope_per_decade` and the two spatial halves are all computed
+on the standardized composite -- `p_basis` says so in every finding -- for every
+series including precipitation, because the ratio composite is scale-normalized but
+not variance-normalized and one dry high-variability station would set its
+year-to-year structure. For PRCP the published `composite` series is the ratio one,
+so the standardized series goes in beside it as `composite_standardized` and the p
+can be recomputed from the finding alone. The effect size is the composite's
+Theil-Sen slope per decade in natural units: for precipitation the median station
+mean times the slope of the ratio composite (mm per decade); for temperatures and day
+counts the mean station standard deviation times the slope of the standardized
+composite (degC or days per decade). For PRCP series a percent change is also given:
+the mean ratio from 1990 onward against the mean before it when both sides have at
+least ten composite years, otherwise the two halves of the composite's span.
 
 **Coherence, and what the composite cannot say.** `agree` counts stations whose own
 trend has the composite's sign and `disagree` those against it, by the Theil-Sen
@@ -191,15 +241,47 @@ standardized against its own years only, and the number present per year is in t
 evidence (`stations_per_year`). Two consequences. Its slope is attenuated against a
 long station's own trend, so the median station slope is reported beside it. And
 when fewer than half the stations trend its way the direction is a property of the
-station roster, not of the weather: the title then reports the number with no verb
-and says "no coherent trend".
+station roster, not of the weather.
+
+**When the title names a direction.** Three conditions, and the evidence carries each
+one separately. `station_coherent`: more than half the qualifying stations trend the
+composite's way. `window_coherent`: at least two thirds of the balanced windows share
+its sign. `names_direction`: the composite's own p clears a Benjamini-Hochberg bar of
+q <= 0.05 taken over the handful of series tested together in this area
+(`q_within_run`, `n_within_run`). The scan's own q is not known when the title is
+written, so the detector redoes the same correction over the series it tested; on a
+single-area scan the two are the same number, and where a scan is wider the printed q
+is the one to trust. Coherence alone used to be the whole rule, and coherence is a
+statement about agreement, not about size: stations sharing one weather history agree
+with each other whether or not anything is happening. On a synthetic null with no
+trend planted anywhere -- six stations, sixty years, six series, 480 findings, half
+with independent noise and half sharing one regional anomaly -- coherence passed 72
+percent of the findings (57 percent on independent noise, 88 percent when the stations
+share an anomaly, which is what real neighbours do), while the composite's own p
+cleared 0.05 on 4.2 percent [2.7, 6.3] of them, as a calibrated test should. Under the
+rule as it stands a title named a direction on 1.0 percent [0.4, 2.4]. Read that 72
+percent as station coherence alone: every synthetic station spans the same years, so
+there is one balanced window and the window rule cannot bite. The ledger is the
+sharper evidence -- on the three areas this replaced, 14 of the 18 tested composites
+named a direction under the old rule, 7 of them at q above 0.05 and 4 above 0.20; 5 do
+under this one.
+
+A title that fails the coherence tests says "no coherent trend" and names which of them
+failed and by how much -- either, both, or, when the composite's Theil-Sen slope is
+exactly zero (`composite_sign` 0, which a count series does reach), that there was no
+direction for anything to agree with in the first place. One that is coherent but does
+not clear the bar says "not distinguishable from no trend". All of them still print
+the composite's rate, the station count and the agreement count, because a number with
+no verb on it is the honest form of the answer.
 
 **Holdout.** The holdout is spatial, not temporal: stations are sorted by id and
 split into odd and even ranks, the composite is rebuilt on each half (with no floor
 on stations per year, since the halves are small), and the finding is `confirmed`
 when both halves give a Mann-Kendall p below 0.1 with the same slope sign as the
-full composite, otherwise `unconfirmed`. A trend that only one half of the network
-shows is more likely a few station histories than the weather.
+full composite, otherwise `unconfirmed`. A half holding a single station reports no
+p at all and so can never confirm: it would be asking whether that station agrees
+with itself. A trend that only one half of the network shows is more likely a few
+station histories than the weather.
 
 **Not here on purpose.** Storm report counts (hail, wind, tornado, flood) are not
 trended: they rose severalfold after about 1990 from radar, spotter networks and
@@ -540,16 +622,16 @@ def _balanced_window(
     stations present for at least min_coverage of it.
 
     Why this exists: the composite used to run over every station's whole
-    span. Across Arkansas that is 1888 to 2025 with the roster swinging from 4
-    stations to 138, so the composite's year-to-year variance came from who
-    was reporting rather than from the weather, and Mann-Kendall returned
-    p = 0.22 while 136 of 170 stations were individually rising. On a balanced
-    panel the same data give p = 0.002.
+    span. Across Arkansas precipitation that is 1888 to 2025 with the roster
+    swinging from 4 stations to 138, so the composite's year-to-year variance
+    came from who was reporting rather than from the weather, and Mann-Kendall
+    returned p = 0.19 while 136 of the 170 stations were individually rising.
+    On a balanced panel the same data give MK p = 0.017.
 
     The window is chosen by stations times years, never by the p-value it
     produces: picking the window that looks most significant is how a scan
     manufactures findings. On Arkansas precipitation this rule lands on
-    1950-2025, and every window from 1920 to 1960 agrees anyway.
+    1956-2025, the 27 stations that cover it.
     """
     if not members:
         return None
@@ -582,12 +664,14 @@ def _window_sensitivity(
     """How much the answer depends on where the window starts.
 
     Every balanced window is a defensible choice, and they do not agree. On
-    Arkansas nightly lows the composite slope runs from +0.03 C per decade
-    starting in 1900 to +0.24 starting in 1960, with Mann-Kendall p from 0.10
-    to 3e-7 on the same stations; Oklahoma precipitation even changes sign
-    between a 1950 and a 1990 start, because multidecadal wet and dry regimes
-    are longer than a short window. Reporting one window's p alone is
-    overconfident, so every window is evaluated and the spread is published.
+    Arkansas nightly lows the composite slope runs from +0.006 C per decade
+    starting in 1900, where Mann-Kendall gives p = 0.77, to +0.25 starting in
+    1960, where it gives 3e-7; over all 50 start years p reaches 0.97. 5 of
+    Oklahoma precipitation's 64 windows even change its sign, all of them
+    starting in 1979 or later, because multidecadal wet and dry regimes are
+    longer than a short window. Reporting
+    one window's p alone is overconfident, so every window is evaluated and the
+    spread is published.
 
     Returns the per-window rows, the share agreeing in sign with the
     largest-panel window, and the slope and p range.
@@ -659,28 +743,69 @@ def _restrict(
     return out
 
 
-def _block_bootstrap_p(
-    years: np.ndarray, values: np.ndarray, *, block: int = 5, n_perm: int = 2000, seed: int = 0
+def _block_permutation_index(rng: np.random.Generator, n: int, block: int) -> np.ndarray:
+    """One circular block permutation of range(n): a random rotation, cut into
+    blocks of `block` consecutive years, the blocks shuffled. Every position
+    appears exactly ONCE, which is the whole point -- see _block_permutation_p.
+    The rotation is what makes it circular: without it the cut points are
+    always 0, block, 2*block ... and two years that straddle a fixed cut can
+    never travel together."""
+    off = int(rng.integers(0, n))
+    rotated = (np.arange(n) + off) % n
+    blocks = [rotated[c : c + block] for c in range(0, n, block)]
+    return np.concatenate([blocks[k] for k in rng.permutation(len(blocks))])
+
+
+def _block_permutation_p(
+    years: np.ndarray,
+    values: np.ndarray,
+    *,
+    block: int = BLOCK,
+    n_perm: int = N_PERM,
+    seed: int = 0,
 ) -> float:
     """Two-sided p for a non-zero Theil-Sen slope, from a circular block
-    resample of the series.
+    PERMUTATION of the series.
 
     Mann-Kendall assumes independent years. Annual weather is not independent
-    (wet regimes run for years), so MK is anti-conservative here. Resampling
-    blocks of consecutive years keeps that short-range memory while destroying
-    the trend, which is the null we actually want to reject. On the Arkansas
-    precipitation composite MK says 0.002 and this says 0.007.
+    (wet regimes run for years), so MK is anti-conservative here. Shuffling
+    whole blocks of consecutive years keeps that short-range memory while
+    destroying the trend, which is the null we actually want to reject.
+
+    Permutation, not resampling with replacement. Drawing block starts with
+    replacement (what this did until 2026-09-05) leaves about 35 percent of a
+    resample's positions holding a duplicated year, and Theil-Sen is the median
+    of the pairwise slopes: a pair of equal values contributes a slope of
+    exactly zero, that mass sits at the centre of the null, and the median is
+    pinned at exactly zero in 9 to 15 percent of draws (measured: 35.2 percent
+    of positions duplicated, and the permutation's own null never once lands on
+    an exact zero). Over the AR(1) grid
+    METHOD describes that test rejected a true null at 0.101 [0.089, 0.115]
+    with a mean p of 0.38. A permutation uses every year exactly once, so no
+    pair is an artificial tie: 0.059 [0.054, 0.064], mean p 0.48.
+
+    The block is eight years, and it is set from that calibration rather than
+    from the memory the real composites carry (over the 18 tested composites in
+    the store the Theil-Sen-detrended lag-1 autocorrelation averages 0.11 and
+    reaches 0.37), because the false-positive rate is what has to hold. Eight
+    is where the rate stops improving, not where it reaches nominal: block 5
+    rejects at 0.074 and block 10 at 0.056, statistically the same as block 8,
+    and the residual over-rejection at block 8 is confined to the lag-1 0.4 to
+    0.6 cells (0.073 there against 0.045 at lag-1 0 to 0.2). Longer is not
+    better. A block is shuffled whole, so whatever trend runs inside it
+    survives into the null: at block 10 a 70-year straight line scores p = 0.093
+    against its own permutation null, at block 8 p = 0.025, at block 5 p =
+    0.0005 -- so a longer block trades power away for a rate it does not
+    actually improve.
     """
     if years.size < 3 * block:
         return float("nan")
     obs = _slope_per_decade(years, values)
     rng = np.random.default_rng(seed)
     n = values.size
-    n_blocks = int(np.ceil(n / block))
     hits = 0
     for _ in range(n_perm):
-        starts = rng.integers(0, n, n_blocks)
-        idx = np.concatenate([(np.arange(s, s + block) % n) for s in starts])[:n]
+        idx = _block_permutation_index(rng, n, block)
         if abs(_slope_per_decade(years, values[idx])) >= abs(obs):
             hits += 1
     return (1 + hits) / (n_perm + 1)
@@ -726,27 +851,77 @@ def _half(members: list[tuple[np.ndarray, np.ndarray]], *, min_years: int) -> di
     return out
 
 
-def _title(
-    spec: dict[str, Any],
-    n: int,
-    agree: int,
-    effect: float,
-    pct: dict[str, Any] | None,
-    *,
-    coherent: bool = True,
-) -> str:
+def _incoherence(ev: dict[str, Any]) -> tuple[str, str]:
+    """Which coherence test failed, as (title clause, detail sentence).
+
+    There are two independent tests and they fail for different reasons, so
+    naming only one of them is how the detail came to read "Fewer than half the
+    stations trend the composite's way" under a finding whose own detail said
+    51 of 82 stations agreed (Arkansas frost days: it was the window test that
+    failed, 27 of 50 start years).
+
+    A flat composite is a third case and has to be caught first. When the
+    composite's slope is exactly zero -- which a count series does reach, since
+    the median of the pairwise slopes lands on the tie whenever most pairs are
+    tied -- there is no sign for a station or a start year to share, so `agree`
+    and `same_sign` are both 0 by construction. Both other branches then fire
+    and report that zero as if the network had been polled and had disagreed.
+    """
+    sens = ev.get("window_sensitivity") or {}
+    same, n_win = sens.get("same_sign"), sens.get("n_windows")
+    if not ev.get("composite_sign"):
+        # No statistic names in a detail: the method vocabulary lives in METHOD
+        # (tests/test_trend.py pins that), so this says "slope", not "Theil-Sen".
+        return (
+            "the composite slope is flat",
+            "The composite's slope is exactly zero, so there is no direction for the "
+            "stations or the start years to agree with, and neither coherence test has "
+            "anything to measure. The title reports no direction.",
+        )
+    clauses: list[str] = []
+    sentences: list[str] = []
+    if not ev["station_coherent"]:
+        clauses.append("fewer than half the stations agree")
+        sentences.append(
+            f"Fewer than half the stations trend the composite's way "
+            f"({ev['agree']} of {ev['n_stations']}), so the direction is a property of the "
+            "station roster: the composite averages standardized anomalies over a station "
+            "set that changes from year to year."
+        )
+    if not ev["window_coherent"]:
+        where = f"{same} of {n_win}" if n_win else "too few"
+        clauses.append(f"only {where} start years agree")
+        sentences.append(
+            f"The direction depends on where the balanced window starts: {where} windows share "
+            f"it, below the {WINDOW_AGREEMENT:.0%} bar. Multidecadal wet and dry regimes are "
+            "longer than a short window."
+        )
+    return " and ".join(clauses), " ".join(sentences) + " The title reports no direction."
+
+
+def _title(ev: dict[str, Any]) -> str:
+    """The one line. Everything it needs is already in the evidence, so it can
+    be rebuilt once the within-run q-value is known without redoing the work."""
+    spec = SERIES[ev["series"]]
     label = spec["label"][0].upper() + spec["label"][1:]
-    # n is every qualifying station in the area, which is also what `agree`
-    # counts. The composite is built on a balanced subset of them, and that
-    # smaller number belongs in the evidence, not in a sentence where it would
-    # read as the denominator of `agree`.
-    tail = f"across {n} stations, {agree} agree"
+    # n_stations is every qualifying station in the area, which is also what
+    # `agree` counts. The composite is built on a balanced subset of them, and
+    # that smaller number belongs in the evidence, not in a sentence where it
+    # would read as the denominator of `agree`.
+    tail = f"across {ev['n_stations']} stations, {ev['agree']} agree"
     unit_word = _UNIT_WORD[spec["unit"]]
-    if not coherent:
+    effect = ev["slope_per_decade"] or 0.0
+    rate = f"composite {effect:+.1f} {unit_word} per decade"
+    if not ev["coherent"]:
         # The composite is an unbalanced panel: stations open and close, and
         # each is standardized against its own years, so its slope can point
         # the way a minority of its stations do. Say the number, not a verb.
-        return f"{label}: no coherent trend, composite {effect:+.1f} {unit_word} per decade {tail}"
+        return f"{label}: no coherent trend ({_incoherence(ev)[0]}), {rate} {tail}"
+    if not ev["names_direction"]:
+        # Coherent is not the same as distinguishable from zero. Under a pure
+        # null 39 percent of trend titles named a direction on coherence alone.
+        return f"{label}: not distinguishable from no trend, {rate} {tail}"
+    pct = ev["pct_change"]
     if spec["kind"] == "prcp" and pct is not None:
         how = f"{pct['split_year']} onward vs before"
         v = pct["pct"]
@@ -758,6 +933,64 @@ def _title(
         return f"{label} changed under 0.1 {unit_word} per decade {tail}"
     verb = "rose" if effect > 0 else "fell"
     return f"{label} {verb} {abs(effect):.1f} {unit_word} per decade {tail}"
+
+
+def _detail(ev: dict[str, Any]) -> str:
+    """The paragraph under the title, rebuilt from the evidence for the same
+    reason `_title` is: the within-run q arrives after the arithmetic."""
+    spec = SERIES[ev["series"]]
+    nd = _UNIT_DECIMALS[spec["unit"]]
+    unit_word = _UNIT_WORD[spec["unit"]]
+    per_year = ev["stations_per_year"]
+    years = sorted(per_year)
+    counts = [per_year[y] for y in years]
+    half_a, half_b = ev["halves"]["a"], ev["halves"]["b"]
+    detail = (
+        f"Composite of {ev['n_composite_stations']} stations, {years[0]}-{years[-1]} "
+        f"({len(years)} years with at least {MIN_STATIONS} stations, {min(counts)} to "
+        f"{max(counts)} present). Station trends: {ev['agree']} of {ev['n_stations']} with the "
+        f"composite's sign, {ev['disagree']} against; median station slope "
+        f"{ev['median_station_slope_per_decade']:+.{nd}f} {unit_word} per decade. Individually "
+        f"significant (MK p < 0.05): {ev['significant']}, of which {ev['significant_agree']} in "
+        f"the composite's direction. Spatial halves: "
+        f"p = {half_a['p']} ({half_a['stations']} stations) and "
+        f"p = {half_b['p']} ({half_b['stations']} stations)."
+    )
+    if not ev["coherent"]:
+        detail += " " + _incoherence(ev)[1]
+    elif not ev["names_direction"]:
+        detail += (
+            f" The composite's own p ({_pv(ev['p_value'])}) does not clear the within-run "
+            f"FDR bar (q = {_pv(ev['q_within_run'])} against {TITLE_Q}) over the "
+            f"{ev['n_within_run']} series tested here, so the title names no direction."
+        )
+    pct = ev["pct_change"]
+    if pct is not None:
+        detail += (
+            f" Mean ratio to station normal {pct['mean_ratio_before']:.2f} in "
+            f"{pct['before'][0]}-{pct['before'][1]} and {pct['mean_ratio_after']:.2f} in "
+            f"{pct['after'][0]}-{pct['after'][1]}."
+        )
+    if ev["excluded"]:
+        ids = ", ".join(e["station_id"] for e in ev["excluded"])
+        detail += f" Excluded after a suspected break: {ids}."
+    return detail
+
+
+def _apply_within_run_q(f: Finding, q: float, m: int) -> Finding:
+    """Set the within-run q-value and rebuild the two sentences that depend on
+    it. A direction is named only when the composite is coherent AND its own
+    test clears the bar; on a pure null the coherence rules alone let 39 percent
+    of titles assert one."""
+    ev = f.evidence
+    # The published, rounded q is the one that decides, so a reader can redo
+    # the comparison from the finding and get the same answer.
+    ev["q_within_run"] = _pv(q)
+    ev["n_within_run"] = m
+    ev["names_direction"] = bool(ev["coherent"] and ev["q_within_run"] <= TITLE_Q)
+    f.title = _title(ev)
+    f.detail = _detail(ev)
+    return f
 
 
 def _regional_finding(
@@ -791,9 +1024,18 @@ def _regional_finding(
     cy, cz, cn = _composite(z_members, min_stations=MIN_STATIONS)
     if cy.size < min_years:
         return None
-    p = _block_bootstrap_p(cy, cz)
+    # The p-value, the composite slope and the two spatial halves are all on
+    # the STANDARDIZED composite, for every series including precipitation:
+    # the ratio composite is scale-normalized but not variance-normalized, so
+    # one dry high-CV station would set its year-to-year structure, which is
+    # exactly what the block null is supposed to model. The evidence says so
+    # (`p_basis`) and publishes that series (`composite_standardized`) when it
+    # is not the one under `composite`, so the p can be recomputed from the
+    # finding alone.
+    p = _block_permutation_p(cy, cz)
     if not np.isfinite(p):
         p = _mk_p(cy, cz)
+    composite_mk_p = _mk_p(cy, cz)
     z_slope = _slope_per_decade(cy, cz)
     pct = None
     if spec["element"] == "PRCP":
@@ -834,8 +1076,9 @@ def _regional_finding(
     # rise that most of the area's stations did not show.
     station_coherent = sign != 0 and agree * 2 > len(all_members)
     # A direction that only holds for some start years is not a direction. Two
-    # thirds is the bar; Oklahoma precipitation, which is positive from a 1950
-    # start and negative from a 1990 one, is what this is for.
+    # thirds is the bar; Arkansas frost days, whose sign holds on only 27 of its
+    # 50 balanced windows, is what this is for. `share_same_sign` is absent only when no
+    # window qualified at all, and then there is nothing to disagree with.
     sens = _window_sensitivity(all_members, min_stations=MIN_STATIONS, min_years=min_years)
     window_coherent = sens.get("share_same_sign", 1.0) >= WINDOW_AGREEMENT
     coherent = station_coherent and window_coherent
@@ -849,33 +1092,6 @@ def _regional_finding(
     )
 
     y0, y1 = int(cy[0]), int(cy[-1])
-    unit_word = _UNIT_WORD[spec["unit"]]
-    detail = (
-        f"Composite of {len(members)} stations, {y0}-{y1} ({cy.size} years with at least "
-        f"{MIN_STATIONS} stations, {int(cn.min())} to {int(cn.max())} present). Station trends: "
-        f"{agree} of {len(all_members)} with the composite's sign, {disagree} against; "
-        f"median station "
-        f"slope {median_slope:+.{nd}f} {unit_word} per decade. Individually significant "
-        f"(MK p < 0.05): {significant}, of which {significant_agree} in the composite's "
-        f"direction. Spatial halves: "
-        f"p = {_pv(half_a['p'])} ({half_a['stations']} stations) and "
-        f"p = {_pv(half_b['p'])} ({half_b['stations']} stations)."
-    )
-    if not coherent:
-        detail += (
-            " Fewer than half the stations trend the composite's way, so the direction is not a "
-            "network signal: the composite averages standardized anomalies over a station set "
-            "that changes from year to year, and the title reports no direction."
-        )
-    if pct is not None:
-        detail += (
-            f" Mean ratio to station normal {pct['mean_ratio_before']:.2f} in "
-            f"{pct['before'][0]}-{pct['before'][1]} and {pct['mean_ratio_after']:.2f} in "
-            f"{pct['after'][0]}-{pct['after'][1]}."
-        )
-    if excluded:
-        ids = ", ".join(e["station_id"] for e in excluded)
-        detail += f" Excluded after a suspected break: {ids}."
     composite_ids = {m["station_id"] for m in members}
     station_rows = [
         {
@@ -911,11 +1127,24 @@ def _regional_finding(
         "window_sensitivity": sens,
         "agree": int(agree),
         "disagree": int(disagree),
+        # Both guards, separately: `coherent` is their AND, and which of them
+        # failed decides what the title and the detail say happened. The sign
+        # is here because zero is a third case: neither guard means anything
+        # when there is no direction to agree with, and both would otherwise
+        # report their vacuous 0 as a network disagreement.
+        "composite_sign": int(sign),
+        "station_coherent": bool(station_coherent),
+        "window_coherent": bool(window_coherent),
         "coherent": bool(coherent),
         "significant": int(significant),
         "significant_agree": int(significant_agree),
         "median_station_slope_per_decade": _num(median_slope, 3),
         "slope_per_decade": _num(effect, 3),
+        "p_value": p,
+        # Every number below is on the standardized composite, whatever
+        # `composite_kind` says the published series is.
+        "p_basis": "standardized anomaly",
+        "composite_mk_p": _pv(composite_mk_p),
         "composite_slope_per_decade": _num(z_slope, 4),
         "composite_kind": comp_kind,
         "composite": composite,
@@ -929,11 +1158,16 @@ def _regional_finding(
                 "pct": _num(pct["pct"], 1),
                 "before": pct["before"],
                 "after": pct["after"],
+                "mean_ratio_before": _num(pct["mean_ratio_before"], 2),
+                "mean_ratio_after": _num(pct["mean_ratio_after"], 2),
             }
             if pct
             else None
         ),
         "halves": {
+            # Slopes are on the standardized composite (`p_basis`), so they are
+            # not comparable with `slope_per_decade`, which is in natural units.
+            "scale": "standardized anomaly",
             "a": {
                 "stations": half_a["stations"],
                 "years": half_a["years"],
@@ -950,12 +1184,19 @@ def _regional_finding(
         "stations": station_rows,
         "excluded": excluded,
     }
-    return Finding(
+    if comp_kind != evidence["p_basis"]:
+        # PRCP publishes the ratio composite because that is what the effect
+        # size and the percent change are built on; the standardized series the
+        # p-value actually tests goes in beside it, or the p is not
+        # reproducible from the finding.
+        evidence["composite_standardized"] = {
+            int(y): _num(v, 3) for y, v in zip(cy.tolist(), cz.tolist(), strict=True)
+        }
+    f = Finding(
         detector=DETECTOR,
         area=area,
         subject=area,
-        title=_title(spec, len(all_members), agree, effect, pct, coherent=coherent),
-        detail=detail,
+        title="",
         effect_size=_num(effect, 4),
         p_value=p,
         begin_date=dt.date(y0, 1, 1),
@@ -963,6 +1204,9 @@ def _regional_finding(
         holdout="confirmed" if confirmed else "unconfirmed",
         evidence=evidence,
     )
+    # Standing alone (one test), the within-run q is the p itself; run() sets
+    # the real one over the series it tested together.
+    return _apply_within_run_q(f, p, 1)
 
 
 # -------------------------------------------------------------------- run
@@ -1037,10 +1281,17 @@ def run(con: duckdb.DuckDBPyConnection, sel: Any, *, min_years: int = 30) -> lis
         f = _station_finding(area, sid, names.get(sid), rows, span, min_years=min_years)
         if f is not None:
             station_findings.append(f)
-    findings: list[Finding] = []
+    regional: list[Finding] = []
     for name in SERIES:
         f = _regional_finding(area, name, members[name], excluded[name], min_years=min_years)
         if f is not None:
-            findings.append(f)
-    findings.extend(station_findings)
-    return findings
+            regional.append(f)
+    # A title names a direction only if the finding also clears an FDR bar over
+    # the series tested together here. The scan applies its own BH afterwards
+    # (fdr.apply_fdr in cli, per detector), and on a one-area scan that is the
+    # same set of tests and the same number; the detector cannot see it at title
+    # time, so it redoes the correction rather than name a direction on a raw p.
+    qs = benjamini_hochberg([f.p_value for f in regional])
+    for f, q in zip(regional, qs, strict=True):
+        _apply_within_run_q(f, q, len(regional))
+    return regional + station_findings

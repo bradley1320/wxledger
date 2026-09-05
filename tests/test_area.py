@@ -13,6 +13,7 @@ import argparse
 import io
 import os
 import zipfile
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -20,15 +21,18 @@ import pytest
 
 from wxledger import area, store
 
-# Reference downloads for the optional real-file test. Session scratchpad by
-# default; point WXLEDGER_REF_DIR elsewhere or the test skips.
-REF_DIR = Path(
-    os.environ.get(
-        "WXLEDGER_REF_DIR",
-        "C:/Users/bradl/AppData/Local/Temp/claude/C--Users-bradl-weather/"
-        "d210bd0e-f666-412f-89d8-205d3860453f/scratchpad",
+# Reference downloads for the optional real-file test. No default on purpose
+# (the same rule as WXLEDGER_ZONE_DBX in test_storm_events.py): a default that
+# names one machine's directory makes the test run there and skip silently
+# everywhere else, so the suite reports the same green either way.
+REF_DIR = Path(os.environ["WXLEDGER_REF_DIR"]) if os.environ.get("WXLEDGER_REF_DIR") else None
+
+
+def _ref_zips_missing() -> bool:
+    return REF_DIR is None or not all(
+        (REF_DIR / n).exists() for n in ("gaz_counties.zip", "gaz_places.zip")
     )
-)
+
 
 VAN_BUREN = (35.451176, -94.354003)
 FS_AIRPORT = (35.3333, -94.3653)
@@ -216,7 +220,6 @@ def test_label_and_slug():
     place = area.Area("place", "Van Buren, AR", 50 * area.KM_PER_MILE)
     assert place.label == "Van Buren, AR (50 mi)"
     assert place.slug == "van-buren-ar-50mi"
-    assert area.Area("place", "Van Buren, AR", 80.0).label == "Van Buren, AR (50 mi)"
     assert area.Area("place", "St. Louis, MO", 16.09344).slug == "st-louis-mo-10mi"
     county = area.Area("county", "05033")
     assert county.label == "05033"  # unresolved: raw value
@@ -227,6 +230,22 @@ def test_label_and_slug():
     assert area.Area("county", "Crawford, AR").slug == "county-crawford-ar"
     assert area.Area("state", "ar").label == "AR"
     assert area.Area("state", "AR").slug == "state-ar"
+
+
+def test_label_and_slug_separate_radii_that_are_not_whole_miles():
+    """'--radius 80km' and '--radius 50mi' -- the CLI's own two examples --
+    select different stations, so they must not share a ledger key or a report
+    directory. Whole miles keep their bare form so stored findings keep theirs."""
+    fifty = area.Area("place", "Van Buren, AR", 50 * area.KM_PER_MILE)
+    eighty_km = area.Area("place", "Van Buren, AR", 80.0)
+    assert eighty_km.label == "Van Buren, AR (49.71 mi)"
+    assert eighty_km.slug == "van-buren-ar-49-71mi"
+    assert (eighty_km.label, eighty_km.slug) != (fifty.label, fifty.slug)
+    # Across the old rounding band [79.663, 81.272) km every radius said 50 mi.
+    labels = {area.Area("place", "Van Buren, AR", km).label for km in (79.7, 80.0, 80.4672, 81.2)}
+    assert len(labels) == 4
+    # A radius under half a mile used to label '(0 mi)'.
+    assert area.Area("place", "Van Buren, AR", 0.2 * area.KM_PER_MILE).label.endswith("(0.2 mi)")
 
 
 def test_haversine_known_distance():
@@ -296,8 +315,8 @@ def test_ensure_gazetteer_loads_and_is_idempotent(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(
-    not (REF_DIR / "gaz_counties.zip").exists() or not (REF_DIR / "gaz_places.zip").exists(),
-    reason="reference gazetteer zips not present (set WXLEDGER_REF_DIR)",
+    _ref_zips_missing(),
+    reason="set WXLEDGER_REF_DIR=<dir with gaz_counties.zip and gaz_places.zip>",
 )
 def test_ensure_gazetteer_real_zips(tmp_path, monkeypatch):
     real = {
@@ -526,6 +545,50 @@ def test_resolve_state(tmp_path, monkeypatch):
     assert ok.stations == ["USC00347862", "USC00347952", "USC00348416"]
     with pytest.raises(SystemExit):
         area.resolve(con, area.Area("state", "ZZ"))
+
+
+def _load_daily(con, station_id: str, years, element: str = "TMAX") -> None:
+    con.executemany(
+        "INSERT INTO daily_obs VALUES (?, ?, ?, 20.0, 'degC', NULL, NULL)",
+        [(station_id, date(y, 6, 1), element) for y in years],
+    )
+
+
+def test_loaded_years_counts_years_not_span(tmp_path, monkeypatch):
+    """The inventory span counts 1900-1910 plus 2000-2026 as 127 years; this
+    counts the years that exist. Nothing loaded means absent, not zero."""
+    con = _loaded_store(tmp_path, monkeypatch)
+    _load_daily(con, "USC00035508", [1892, 1893, 1994])  # 103-year span, 3 years
+    _load_daily(con, "USC00035508", [1994], element="PRCP")  # same year, both elements
+    _load_daily(con, "USC00347862", [1900, 1901], element="SNOW")  # not TMAX/PRCP
+    assert area.loaded_years(con, ["USC00035508", "USC00347862", "USW00013964"]) == {
+        "USC00035508": 3
+    }
+    assert area.loaded_years(con, []) == {}
+    ids = ["USC00035508", "USC00347862"]
+    assert area.span_only_stations(con, ids, min_years=30) == ["USC00035508"]
+    assert area.span_only_stations(con, ids, min_years=3) == []
+
+
+def test_resolve_records_stations_carried_on_span_alone(tmp_path, monkeypatch):
+    """A station qualifies on last_year - first_year + 1, so one holding four
+    years of a 82-year span is fetched and counted like any other. The roster
+    still has to be built before anything is downloaded, so resolve keeps it
+    and says so instead."""
+    con = _loaded_store(tmp_path, monkeypatch)
+    spec = area.parse_area(_ns(place="Van Buren, AR", radius="50mi"))
+    assert area.resolve(con, spec).span_only == []  # nothing fetched yet
+    _load_daily(con, "USC00035508", range(1892, 1897))  # 103-year span, 5 years
+    _load_daily(con, "USC00347862", range(1893, 1953))  # 123-year span, 60 years
+    sel = area.resolve(con, spec)
+    assert sel.span_only == ["USC00035508"]
+    assert "USC00035508" in sel.stations  # kept, not silently dropped
+    note = next(n for n in sel.notes if "span alone" in n)
+    assert "1 of 7 station(s)" in note and "USC00035508" in note
+    assert area.resolve(con, spec, min_years=3).span_only == []
+    # Same disclosure for the county and state kinds.
+    assert area.resolve(con, area.Area("state", "AR")).span_only == ["USC00035508"]
+    assert area.resolve(con, area.Area("county", "05033")).span_only == []
 
 
 def test_resolve_before_fetch_explains(tmp_path, capsys):

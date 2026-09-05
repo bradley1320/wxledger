@@ -18,6 +18,19 @@ Detectors are free to evolve their evidence; every lookup here tolerates a
 missing key (blank cell) and an unexpected shape (generic fallback), because
 a report that crashes on one odd finding is worse than one ugly cell.
 
+Every finding carries a `detail` paragraph and the two files used to drop
+almost all of it. The CSV now carries every one, newlines collapsed; the
+markdown carries the ones a table cannot restate -- the tested rows under the
+records per-station table, the trend composite roster, the seasonality blocks
+under DETAIL_Q -- and leaves the anomaly details out, because those are a
+restatement of the rows printed beside them.
+
+A zero is not evidence of absence. 'Record ratio by decade' prints 0:0 for a
+decade that set no records, and the detector writes the same 0:0 for a decade
+in which no record could be set and for one the station never observed; the
+renderer separates the three from load_coverage and the years-before rule
+rather than blanking cells on a guess, which would delete real counts.
+
 The area argument is duck-typed (needs .label and .slug) so this module does
 not import area.py: the CLI resolves the area, the report only names it.
 """
@@ -91,8 +104,17 @@ CSV_COLUMNS = (
     "n_tests",
     "holdout",
     "status",
+    "detail",
 )
-MD_COLUMNS = CSV_COLUMNS + ("area", "detail", "evidence", "created_at")
+MD_COLUMNS = CSV_COLUMNS + ("area", "evidence", "created_at")
+
+# detail is the reader's context and every finding has one, but the markdown
+# only has room for the details a table cannot restate. The CSV carries all of
+# them so nothing the detectors write is lost between the ledger and the two
+# files a person actually opens. Newlines are collapsed on the way out: the
+# seasonality calendar detail is multi-line markdown up to 2,574 characters,
+# and a whole table inside one spreadsheet cell is worse than a long line.
+_FLAT_DETAIL_SQL = r"regexp_replace(f.detail, '\s*[\r\n]+\s*', ' ', 'g')"
 
 # subject_name is a station name, a county name with its state, or 'area' for
 # the regional findings whose subject is the area label itself. Both files
@@ -125,10 +147,19 @@ _CSV_VIEW = "wx_report_csv"
 _CSV_VAR = "wx_report_area"
 
 
-def _select_sql(columns: tuple[str, ...]) -> str:
-    return ", ".join(
-        f"{_SUBJECT_NAME_SQL} AS subject_name" if c == "subject_name" else f"f.{c}" for c in columns
-    )
+def _select_sql(columns: tuple[str, ...], *, flat_detail: bool = False) -> str:
+    """The SELECT list for one of the two files. flat_detail collapses each
+    detail's newlines into spaces, which the CSV wants and the markdown (where
+    a detail may be a markdown table) must not have."""
+
+    def one(c: str) -> str:
+        if c == "subject_name":
+            return f"{_SUBJECT_NAME_SQL} AS subject_name"
+        if c == "detail" and flat_detail:
+            return f"{_FLAT_DETAIL_SQL} AS detail"
+        return f"f.{c}"
+
+    return ", ".join(one(c) for c in columns)
 
 
 # --------------------------------------------------------------------------- formatting
@@ -414,6 +445,8 @@ def _ev(row: dict[str, Any]) -> dict[str, Any]:
 class _Ctx:
     label: str
     breaks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # station id -> {'decades': set of decades observed, 'first_year': int}
+    coverage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _detector_rank(name: str) -> tuple[int, str]:
@@ -717,7 +750,12 @@ def _summary_table(rows: list[dict[str, Any]], label: str) -> str:
         cells = [
             r.get("detector") or "",
             _where(r, label),
-            _title(r),
+            # The summary is the first table a reader meets and, for a records
+            # row, the only one they may read. '77 to 22 in 2017 to 2026' over
+            # a window where the years-before rule opened only 2022 onward is a
+            # count without its denominator, so the caveat rides with the title
+            # here exactly as it does in the per-station Window cell.
+            _title(r) + _evaluable_text(r, _ev(r)),
             fmt_q(r.get("q_value")),
             fmt_effect_row(r),
             r.get("holdout") or "",
@@ -876,28 +914,163 @@ def _records_station_table(rows: list[dict[str, Any]]) -> str:
     return _md_table(header, body)
 
 
-def _decade_cells(bd: Any) -> dict[int, tuple[Any, Any]]:
-    cells: dict[int, tuple[Any, Any]] = {}
+def _detail_notes(rows: list[dict[str, Any]]) -> str:
+    """The tested findings' own detail paragraphs as bullets under a table.
+
+    A table cell holds a number; the sentence that says which part of the
+    window could actually set a record, or that the count is right and the
+    cause is probably the instrument, lives in `detail` and reached neither
+    output file before. Only the tested rows get one: the descriptive rows are
+    the bulk of the ledger and their detail restates the table above it."""
+    parts = []
+    for r in sorted(rows, key=lambda r: (*_q_key(r), str(r.get("subject") or ""))):
+        detail = " ".join((r.get("detail") or "").split())
+        if not detail or not _is_tested(r):
+            continue
+        who = " ".join(x for x in (str(r.get("subject") or ""), _name(r)) if x)
+        parts.append(f"- **{who}** {detail}" if who else f"- {detail}")
+    return "\n".join(parts)
+
+
+@dataclass
+class _Decade:
+    """One station-decade cell of the ratio table.
+
+    highs/lows are the detector's counts. evaluable and observed are three-way:
+    True, False, or None for 'the ledger does not say'. The detector writes a
+    zero for a decade it could not evaluate and for a decade the station never
+    observed, so a bare 0:0 means three different things; these two flags are
+    what separates them, from whichever source could establish them."""
+
+    highs: Any = None
+    lows: Any = None
+    evaluable: bool | None = None
+    observed: bool | None = None
+
+    def has_records(self) -> bool:
+        return bool(_num(self.highs) or _num(self.lows))
+
+
+def _tri(v: Any) -> bool | None:
+    """A flag a detector may write as a bool or as a count of days."""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    n = _num(v)
+    return None if n is None else n > 0
+
+
+def _decade_entry(v: Any) -> _Decade:
+    d = _Decade(highs=_pick(v, "highs", "H"), lows=_pick(v, "lows", "L"))
+    d.evaluable = _tri(_pick(v, "evaluable", "evaluable_days", "n_evaluable", "days_evaluable"))
+    d.observed = _tri(_pick(v, "observed", "observed_days", "n_observed", "days_observed"))
+    return d
+
+
+def _decade_cells(bd: Any) -> dict[int, _Decade]:
+    cells: dict[int, _Decade] = {}
     if isinstance(bd, list):
         for d in bd:
             if isinstance(d, dict):
                 dec = _int(_pick(d, "decade", "year"))
                 if dec is not None:
-                    cells[dec] = (_pick(d, "highs", "H"), _pick(d, "lows", "L"))
+                    cells[dec] = _decade_entry(d)
     elif isinstance(bd, dict):
         for k, v in bd.items():
             dec = _int(k)
             if dec is None:
                 continue
             if isinstance(v, dict):
-                cells[dec] = (_pick(v, "highs", "H"), _pick(v, "lows", "L"))
+                cells[dec] = _decade_entry(v)
             elif isinstance(v, list | tuple) and len(v) >= 2:
-                cells[dec] = (v[0], v[1])
+                cells[dec] = _Decade(highs=v[0], lows=v[1])
     return cells
 
 
-def _records_decade_table(rows: list[dict[str, Any]]) -> str:
-    per_station: dict[tuple[str, str], dict[int, tuple[Any, Any]]] = {}
+NOT_EVALUABLE = "n/e"
+
+
+def _decade_caption(min_years: int | None) -> str:
+    """What a cell means, above the table rather than in a detail the report
+    never printed. Roughly two in five populated cells were an unevaluable
+    zero, all of them early, so the grid manufactured a left-to-right rise
+    that is the rule rather than the weather -- and that rise is the exact
+    comparison the table exists to support."""
+    rule = (
+        f"a day only counts once {min_years} earlier years hold data on the same calendar day"
+        if min_years
+        else "a day only counts once enough earlier years hold data on the same calendar day"
+    )
+    return (
+        "Record-high days to record-low days (H:L) per decade, one row per station. Under the "
+        f"years-before rule ({rule}) the early columns are not comparable with the late ones. "
+        f"A blank cell is a decade with no TMAX or TMIN observation at that station; "
+        f"`{NOT_EVALUABLE}` is a decade in which no record could be set, because no calendar day "
+        "in it had that many earlier years of data behind it; `0:0` is a decade that could set a "
+        "record on at least some calendar days and set none."
+    )
+
+
+def _min_years_before(rows: list[dict[str, Any]]) -> int | None:
+    """The years-before rule's threshold, as the detector recorded it on its
+    own findings. Not a constant here: it is a run parameter, and a renderer
+    that hardcoded 30 would mislabel the day someone changes it."""
+    for r in rows:
+        n = _int(_pick(_ev(r), "min_years_per_date", "min_years_before", "min_years"))
+        if n is not None and n > 0:
+            return n
+    return None
+
+
+def _decade_evaluable(
+    cell: _Decade, decade: int, cov: dict[str, Any], min_years: int | None
+) -> bool | None:
+    """Whether a record could be set in this decade at this station.
+
+    Three sources, best first. The detector's own flag wins. Failing that,
+    load_coverage applies the years-before rule to the station's own days and
+    says outright which decades hold an evaluable one; that is the whole answer,
+    True or False. Failing that too, one direction is still decidable from the
+    station's first year alone: if the whole decade falls inside the first
+    `min_years` years of the record, no calendar day in it has enough earlier
+    years behind it. The converse does not follow from a first year -- a gap
+    leaves a later decade unevaluable as well, which is why the first-year rule
+    proved only 344 of Arkansas's 426 unevaluable cells -- so that last source
+    returns False or None and never a confident True."""
+    if cell.evaluable is not None:
+        return cell.evaluable
+    seen = cov.get("evaluable_decades")
+    if isinstance(seen, set):
+        return decade in seen
+    first_year = _int(cov.get("first_year"))
+    if first_year is None or min_years is None:
+        return None
+    return False if decade + 9 < first_year + min_years else None
+
+
+def _decade_text(
+    cell: _Decade | None, decade: int, cov: dict[str, Any], min_years: int | None
+) -> str:
+    if cell is None:
+        return ""
+    if cell.has_records():  # counts always print, whatever the flags claim
+        return _hl((cell.highs, cell.lows))
+    observed = cell.observed
+    seen: Any = cov.get("decades")
+    if observed is None and isinstance(seen, set):
+        observed = decade in seen
+    if observed is False:
+        return ""
+    if _decade_evaluable(cell, decade, cov, min_years) is False:
+        return NOT_EVALUABLE
+    if cell.highs is None and cell.lows is None:
+        return ""
+    return _hl((cell.highs, cell.lows))
+
+
+def _records_decade_table(rows: list[dict[str, Any]], ctx: _Ctx, min_years: int | None) -> str:
+    per_station: dict[tuple[str, str], dict[int, _Decade]] = {}
     decades: set[int] = set()
     for r in rows:
         cells = _decade_cells(_ev(r).get("by_decade"))
@@ -906,10 +1079,48 @@ def _records_decade_table(rows: list[dict[str, Any]]) -> str:
     cols = sorted(decades)
     header = ["Station", "Name", *[f"{d}s" for d in cols]]
     body = [
-        [sid, name, *[_hl(cells.get(d)) for d in cols]]
+        [
+            sid,
+            name,
+            *[_decade_text(cells.get(d), d, ctx.coverage.get(sid, {}), min_years) for d in cols],
+        ]
         for (sid, name), cells in sorted(per_station.items())
     ]
     return _md_table(header, body)
+
+
+def _margin_quota(
+    merged: list[tuple[str, str, dict[str, Any]]], limit: int
+) -> tuple[list[tuple[str, str, dict[str, Any]]], list[tuple[str, int, int]]]:
+    """Top rows per element, not top rows overall.
+
+    A record low beats a record high by construction: pooled over this ledger
+    TMIN margins run to 15.6 C against 8.9 C for TMAX, and the gap holds
+    through the whole distribution, so one sort on margin fills all 25 rows
+    with record lows under a headline that says record highs outnumber them.
+    The first TMAX row would rank 105th in Arkansas, so a bigger cap is not a
+    fix; a per-element quota is. Slots an element cannot fill go to the others,
+    so the table is never shorter than the single-sort one was."""
+    groups: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
+    for item in merged:
+        groups.setdefault(str(item[2].get("element") or ""), []).append(item)
+    for g in groups.values():
+        g.sort(key=lambda t: -(_num(t[2].get("margin")) or float("-inf")))
+    order = sorted(groups, key=_element_rank)
+    taken: dict[str, int] = dict.fromkeys(order, 0)
+    n = 0
+    while n < limit and any(taken[el] < len(groups[el]) for el in order):
+        for el in order:  # one row each, round and round, so a short element
+            if n >= limit:  # gives its slots back rather than blanking them
+                break
+            if taken[el] < len(groups[el]):
+                taken[el] += 1
+                n += 1
+    shown = [item for el in order for item in groups[el][: taken[el]]]
+    shown.sort(
+        key=lambda t: (_element_rank(t[2].get("element")), -(_num(t[2].get("margin")) or 0.0))
+    )
+    return shown, [(el, taken[el], len(groups[el])) for el in order]
 
 
 def _records_margin_table(rows: list[dict[str, Any]]) -> str:
@@ -922,7 +1133,7 @@ def _records_margin_table(rows: list[dict[str, Any]]) -> str:
                 for rec in recs
                 if isinstance(rec, dict)
             )
-    merged.sort(key=lambda t: -(_num(t[2].get("margin")) or float("-inf")))
+    shown, counts = _margin_quota(merged, MAX_MARGIN_ROWS)
     header = [
         "Station",
         "Name",
@@ -946,12 +1157,17 @@ def _records_margin_table(rows: list[dict[str, Any]]) -> str:
             _pick(rec, "previous_year", "prev_year"),
             rec.get("margin"),
         ]
-        for sid, name, rec in merged[:MAX_MARGIN_ROWS]
+        for sid, name, rec in shown
     ]
     out = _md_table(header, body)
-    if len(merged) > MAX_MARGIN_ROWS:
-        out += f"\n\n... {len(merged) - MAX_MARGIN_ROWS} more across the area"
-    return out
+    hidden = [(el, n, total) for el, n, total in counts if total > n]
+    note = "Value, Previous and Margin are in the element's own unit (degC for TMAX and TMIN)."
+    if hidden:
+        more = ", ".join(f"{el or 'other'} {n} of {total}" for el, n, total in counts)
+        note += (
+            f" Largest per element ({more}); {sum(t - n for _, n, t in hidden)} more in the ledger."
+        )
+    return out + "\n\n" + note
 
 
 def _render_records(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
@@ -970,9 +1186,14 @@ def _render_records(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
             other.append(r)
     out = [_records_regional(r) for r in _sorted_rows(regional)]
     if station:
-        out += ["### Per station", _records_station_table(station)]
+        out += ["### Per station", _records_station_table(station), _detail_notes(station)]
     if decade:
-        out += ["### Record ratio by decade", _records_decade_table(decade)]
+        min_years = _min_years_before(rows)
+        out += [
+            "### Record ratio by decade",
+            _decade_caption(min_years),
+            _records_decade_table(decade, ctx, min_years),
+        ]
     if margins:
         out += ["### Largest margins", _records_margin_table(margins)]
     return out + _generic_sections(other)
@@ -1509,8 +1730,80 @@ def _trend_p(r: dict[str, Any], ev: dict[str, Any]) -> float | None:
     return p if p is not None else _num(r.get("p_value"))
 
 
+def _composite_text(ev: dict[str, Any]) -> str:
+    """'4 of 28, 1942-2025': the station set the composite slope was actually
+    fitted on, and its window.
+
+    The detector parks both in the evidence precisely because 'across 28
+    stations' would read as the composite's denominator. It is not: Oklahoma's
+    annual mean daily high shows 30/114 agreeing beside a composite of 9
+    stations, a denominator 12.7 times too large, and the report had no column
+    that said so."""
+    n = _int(_pick(ev, "n_composite_stations", "composite_stations", "n_composite"))
+    total = _int(_pick(ev, "stations_total", "n_stations", "total_stations", "total"))
+    w = _pick(ev, "composite_window", "window_years", "window")
+    span = ""
+    if isinstance(w, list | tuple) and len(w) >= 2:
+        span = f"{fmt_value(w[0])}-{fmt_value(w[1])}"
+    if n is None:
+        return span
+    count = f"{n} of {total}" if total is not None else str(n)
+    return f"{count}, {span}" if span else count
+
+
+def _windows_text(ev: dict[str, Any]) -> str:
+    """'27/50': how many refitted start years keep the composite's sign. The
+    column the Arkansas frost-days row needed: 51 of 82 stations agree, which
+    reads as settled, while only 27 of 50 windows do, which is why the detector
+    refused to name a direction."""
+    ws = ev.get("window_sensitivity")
+    if not isinstance(ws, dict):
+        return ""
+    same, n = _int(_pick(ws, "same_sign", "agree")), _int(_pick(ws, "n_windows", "windows", "n"))
+    if same is None or n is None:
+        return ""
+    return f"{same}/{n}"
+
+
+def _median_station_text(ev: dict[str, Any]) -> str:
+    v = _num(
+        _pick(ev, "median_station_slope_per_decade", "median_slope_per_decade", "median_slope")
+    )
+    return "" if v is None else f"{_zero(v, 3):+.3g}"
+
+
+def _coherent_text(ev: dict[str, Any]) -> str:
+    v = ev.get("coherent")
+    return "" if not isinstance(v, bool) else ("yes" if v else "no")
+
+
+TREND_LEGEND = (
+    "Composite is the stations the composite slope was fitted on, out of every station with a "
+    "fitted slope, and the years it spans; the 'Stations agree' denominator is the larger set, "
+    "not the composite's. Median station is the median of the per-station slopes, in the unit of "
+    "the Per decade column. Windows agree counts the start years the detector refitted from that "
+    "keep the composite's sign. Coherent is the detector's own verdict on whether a direction is a "
+    "network signal at all: 'no' means it declined to name one, whatever the other columns look "
+    "like, and the title in the Summary says so. A 'yes' is not the converse -- the detector can "
+    "be coherent and still find the composite indistinguishable from no trend -- so the title, "
+    "not this column, is where it commits."
+)
+
+
 def _trend_regional_table(rows: list[dict[str, Any]]) -> str:
-    header = ["Series", "Change", "Per decade", "p", "q", "Stations agree", "Holdout"]
+    header = [
+        "Series",
+        "Change",
+        "Per decade",
+        "p",
+        "q",
+        "Composite",
+        "Stations agree",
+        "Windows agree",
+        "Median station",
+        "Coherent",
+        "Holdout",
+    ]
     body = []
     for r in sorted(rows, key=lambda r: (*_q_key(r), str(r.get("title") or ""))):
         ev = _ev(r)
@@ -1521,11 +1814,76 @@ def _trend_regional_table(rows: list[dict[str, Any]]) -> str:
                 _trend_slope_text(r, ev),
                 fmt_q(_trend_p(r, ev)),
                 fmt_q(r.get("q_value")),
+                _composite_text(ev),
                 _agree_text(ev),
+                _windows_text(ev),
+                _median_station_text(ev),
+                _coherent_text(ev),
                 r.get("holdout") or "",
             ]
         )
-    return _md_table(header, body)
+    return _md_table(header, body) + "\n\n" + TREND_LEGEND
+
+
+# The detector appends its station-coherence sentence to any result that is not
+# coherent, including one that failed on window sensitivity alone, so Arkansas
+# frost days carries "Fewer than half the stations trend the composite's way"
+# beside the 51 of 82 in its own row. Rendering that paragraph would print a
+# self-contradiction, so the guard drops exactly those details and nothing else;
+# it stops firing the moment trend.py names the test that failed.
+_STATION_COHERENCE_CLAIM = "fewer than half the stations"
+
+
+def _trend_detail_is_sound(r: dict[str, Any], ev: dict[str, Any]) -> bool:
+    detail = str(r.get("detail") or "")
+    if _STATION_COHERENCE_CLAIM not in detail.lower():
+        return True
+    agree = _int(_pick(ev, "stations_agree", "n_agree", "agree", "agreeing"))
+    total = _int(_pick(ev, "stations_total", "n_stations", "total_stations", "total"))
+    return not (agree is not None and total and agree * 2 > total)
+
+
+def _trend_regional_notes(rows: list[dict[str, Any]]) -> str:
+    """Each series' detail under the Regional table, keyed by series rather
+    than by the area label every regional row shares. This is where the
+    composite roster, the individually-significant counts and the two spatial
+    half p-values live; the table has room for none of them."""
+    parts = []
+    for r in sorted(rows, key=lambda r: (*_q_key(r), str(r.get("title") or ""))):
+        ev = _ev(r)
+        detail = " ".join((r.get("detail") or "").split())
+        if detail and _trend_detail_is_sound(r, ev):
+            parts.append(f"- **{_series_name(r, ev)}** {detail}")
+    return "\n".join(parts)
+
+
+def _trend_excluded_notes(regional: list[dict[str, Any]]) -> str:
+    """The stations left out of the composite after a suspected break, with the
+    detector's reason, deduplicated across series.
+
+    A station excluded for a break and a station that never had thirty complete
+    years are the same blank cell in the per-station table, and the difference
+    exists nowhere else in either output file."""
+    seen: dict[tuple[str, str], str] = {}
+    for r in regional:
+        raw = _ev(r).get("excluded")
+        if not isinstance(raw, list):
+            continue
+        for x in raw:
+            if not isinstance(x, dict):
+                continue
+            sid = str(_pick(x, "station_id", "station", "id", default="") or "")
+            why = " ".join(str(_pick(x, "reason", "why", "note", default="") or "").split())
+            if sid and why:
+                seen.setdefault((sid, why), str(_pick(x, "name", default="") or ""))
+    if not seen:
+        return ""
+    lines = []
+    for (sid, why), name in sorted(seen.items()):
+        who = f"{sid} {name}".strip()
+        lines.append(f"- **{who}** {why}")
+    head = "Excluded from the composite (a blank cell above may be this, not a short record):"
+    return "\n".join([head, "", *lines])
 
 
 def _trend_station_table(rows: list[dict[str, Any]], series_order: list[str]) -> str:
@@ -1620,13 +1978,17 @@ def _render_trend(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
     out = []
     series_order: list[str] = []
     if regional:
-        out += ["### Regional", _trend_regional_table(regional)]
+        out += ["### Regional", _trend_regional_table(regional), _trend_regional_notes(regional)]
         series_order = [_series_name(r, _ev(r)) for r in regional]
         series_order = list(dict.fromkeys(series_order))
     if not station:
         station = _station_rows_from_regional(regional)
     if station:
-        out += ["### Per station", _trend_station_table(station, series_order)]
+        out += [
+            "### Per station",
+            _trend_station_table(station, series_order),
+            _trend_excluded_notes(regional),
+        ]
     return out + _generic_sections(other)
 
 
@@ -1672,6 +2034,7 @@ def render_markdown(
     label: str | None = None,
     generated: datetime | None = None,
     breaks: dict[str, list[dict[str, Any]]] | None = None,
+    coverage: dict[str, dict[str, Any]] | None = None,
     methods: dict[str, str] | None = None,
 ) -> str:
     """The whole findings.md for one area, from ledger rows as dicts.
@@ -1679,11 +2042,13 @@ def render_markdown(
     rows are what load_findings returns (or any dicts with the same keys;
     missing keys read as None). label defaults to the rows' area column.
     breaks maps station id to station_breaks rows for the coverage lines;
-    methods overrides the METHOD text per detector (tests, mostly)."""
+    coverage is load_coverage's map, which separates a decade a station did
+    not observe from one it observed and set no record in; methods overrides
+    the METHOD text per detector (tests, mostly)."""
     rows = _sorted_rows(list(rows))
     if label is None:
         label = next((str(r["area"]) for r in rows if r.get("area")), "findings")
-    ctx = _Ctx(label=label, breaks=dict(breaks or {}))
+    ctx = _Ctx(label=label, breaks=dict(breaks or {}), coverage=dict(coverage or {}))
     when = (generated or utcnow()).strftime("%Y-%m-%d %H:%M:%S UTC")
     n = len(rows)
     n_tested = sum(1 for r in rows if _is_tested(r))
@@ -1758,6 +2123,82 @@ def load_breaks(
     return out
 
 
+# records.series folds Feb 29 onto Feb 28 (series.with_doy) so a calendar day
+# keeps one index in every year; the years-before rule counts earlier years per
+# that index, so this has to fold the same way or the counts drift by a day
+# every fourth year. value is NOT NULL in the schema, so a NaN is the only bad
+# row the loader can leave behind and series.load_series drops it here too.
+_DOY_SQL = (
+    "dayofyear(date) - CASE WHEN dayofyear(date) > 59 AND year(date) % 4 = 0 "
+    "AND (year(date) % 100 <> 0 OR year(date) % 400 = 0) THEN 1 ELSE 0 END"
+)
+
+
+def load_coverage(
+    con: duckdb.DuckDBPyConnection,
+    station_ids: list[str],
+    *,
+    min_years_per_date: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Which decades each station observed TMAX or TMIN in, the first year it
+    did, and -- given the years-before rule's threshold -- which decades a
+    record could have been set in at all.
+
+    The decade table's `by_decade` fabricates a zero for every decade of the
+    station's span, so a decade with no thermometer reading at all prints the
+    same '0:0' as a decade that was tested and set nothing -- Wister 3S reads
+    0:0 for the 1980s and 1990s, in which it recorded nothing -- and so does a
+    decade too early in the record for any day to have `min_years_per_date`
+    earlier years behind it. daily_obs is the only place either difference
+    exists until the detector carries it.
+
+    `evaluable_decades` reproduces records._evaluable in SQL: distinct
+    (element, calendar day, year), the count of earlier years on the same
+    calendar day, and the decades in which at least one day clears the bar. It
+    costs a window function over the stations' temperature rows -- 3.9 s for
+    Arkansas's 214 stations against 1.5 s for the plain aggregate, on a 56 M row
+    daily_obs -- which is why the threshold is a parameter: a caller without it
+    gets the cheap query and the renderer falls back to what a first year alone
+    can prove. Both are one grouped aggregate, not a pull: a few hundred rows
+    come back for a whole state."""
+    ids = list(dict.fromkeys(s for s in station_ids if s))
+    if not ids:
+        return {}
+    ph = ", ".join("?" for _ in ids)
+    where = f"station_id IN ({ph}) AND element IN ('TMAX', 'TMIN') AND NOT isnan(value)"
+    if min_years_per_date is None:
+        sql = (
+            "SELECT station_id, (year(date) // 10) * 10 AS decade, min(year(date)) AS first_year, "
+            f"NULL AS evaluable FROM daily_obs WHERE {where} GROUP BY 1, 2"
+        )
+    else:
+        sql = (
+            f"WITH days AS (SELECT station_id, element, year(date) AS yr, {_DOY_SQL} AS doy "
+            f"FROM daily_obs WHERE {where} GROUP BY 1, 2, 3, 4), "
+            "ranked AS (SELECT station_id, yr, row_number() OVER "
+            "(PARTITION BY station_id, element, doy ORDER BY yr) - 1 AS n_before FROM days) "
+            "SELECT station_id, (yr // 10) * 10 AS decade, min(yr) AS first_year, "
+            f"count(*) FILTER (WHERE n_before >= {int(min_years_per_date)}) AS evaluable "
+            "FROM ranked GROUP BY 1, 2"
+        )
+    try:
+        recs = con.execute(sql, ids).fetchall()
+    except duckdb.Error:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for sid, decade, first_year, evaluable in recs:
+        cov = out.setdefault(str(sid), {"decades": set(), "first_year": None})
+        cov["decades"].add(int(decade))
+        first = _int(first_year)
+        if first is not None and (cov["first_year"] is None or first < cov["first_year"]):
+            cov["first_year"] = first
+        if evaluable is not None:
+            seen = cov.setdefault("evaluable_decades", set())
+            if _num(evaluable):
+                seen.add(int(decade))
+    return out
+
+
 def write_csv(con: duckdb.DuckDBPyConnection, area_label: str, path: Path) -> Path:
     """COPY the area's findings to CSV.
 
@@ -1768,7 +2209,7 @@ def write_csv(con: duckdb.DuckDBPyConnection, area_label: str, path: Path) -> Pa
     con.execute(f"SET VARIABLE {_CSV_VAR} = ?", [area_label])
     con.execute(
         f"CREATE OR REPLACE TEMP VIEW {_CSV_VIEW} AS "
-        f"SELECT {_select_sql(CSV_COLUMNS)} {_FROM_SQL} "
+        f"SELECT {_select_sql(CSV_COLUMNS, flat_detail=True)} {_FROM_SQL} "
         f"WHERE f.area = getvariable('{_CSV_VAR}') {ORDER_SQL}"
     )
     try:
@@ -1793,11 +2234,20 @@ def write_report(
         str(r.get("subject") or "") for r in rows if _subject_kind(r, area.label) == "station"
     ]
     breaks = load_breaks(con, stations)
+    # Only records rows: 'min_years' means a different run parameter on anomaly
+    # and trend, and _min_years_before accepts that spelling too.
+    coverage = load_coverage(
+        con,
+        stations,
+        min_years_per_date=_min_years_before([r for r in rows if r.get("detector") == "records"]),
+    )
     md_path = out_dir / "findings.md"
     # newline="\n": the CSV next to it comes out of DuckDB with LF, and a report
     # that is byte-identical across platforms diffs cleanly.
     md_path.write_text(
-        render_markdown(rows, label=area.label, breaks=breaks), encoding="utf-8", newline="\n"
+        render_markdown(rows, label=area.label, breaks=breaks, coverage=coverage),
+        encoding="utf-8",
+        newline="\n",
     )
     csv_path = write_csv(con, area.label, out_dir / "findings.csv")
     return [md_path, csv_path]

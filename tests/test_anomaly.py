@@ -202,6 +202,77 @@ def test_spike_is_top_warm_day_with_return_period_of_record_length(tmp_path):
     assert spike <= dt.date.fromisoformat(top7["end_date"]) <= spike + dt.timedelta(days=6)
 
 
+def _suppressed(dates, *, k, top_n=5):
+    frame = pl.DataFrame({"date": pl.Series(dates, dtype=pl.Date)})
+    return anomaly._suppress(frame, k=k, top_n=top_n)["date"].to_list()
+
+
+def test_suppress_drops_a_day_exactly_k_away_and_keeps_one_further():
+    # The boundary the seeded fixtures never reach. `> k` means a day exactly k
+    # away belongs to the event already taken; `>= k` would let the second day
+    # of one spell take a second slot, which is the whole point of the rule.
+    far = dt.date(2021, 1, 17)
+    for k in (1, 7, 30):
+        lead = dt.date(2020, 7, 1)
+        assert _suppressed([lead, lead + dt.timedelta(days=k), far], k=k) == [lead, far]
+        assert _suppressed([lead, lead + dt.timedelta(days=k + 1), far], k=k) == [
+            lead,
+            lead + dt.timedelta(days=k + 1),
+            far,
+        ]
+        # a day before the lead is as close as one after it
+        assert _suppressed([lead, lead - dt.timedelta(days=k), far], k=k) == [lead, far]
+
+
+def test_suppress_at_k_one_still_thins_a_consecutive_run():
+    # At k = 1 a `>=` comparison is not a nudge: every pair of distinct days is
+    # at least 1 apart, so suppression would become a no-op and one heat wave
+    # would fill all five slots with consecutive dates.
+    run = [dt.date(2020, 7, 1) + dt.timedelta(days=i) for i in range(6)]
+    assert _suppressed(run, k=1) == [run[0], run[2], run[4]]
+    assert len(_suppressed(run, k=1)) < 5
+
+
+def test_suppress_compares_against_every_taken_day_not_just_the_last():
+    lead = dt.date(2020, 7, 1)
+    dates = [lead, lead + dt.timedelta(days=10), lead + dt.timedelta(days=2)]
+    assert _suppressed(dates, k=4) == dates[:2]  # +2 is near the lead, not the last taken
+
+
+def test_suppress_stops_at_top_n_and_passes_an_empty_frame_through():
+    dates = [dt.date(2020, 1, 1) + dt.timedelta(days=30 * i) for i in range(9)]
+    assert _suppressed(dates, k=1, top_n=5) == dates[:5]
+    empty = pl.DataFrame({"date": pl.Series([], dtype=pl.Date)})
+    assert anomaly._suppress(empty, k=1, top_n=5).height == 0
+
+
+def test_one_spell_cannot_fill_the_ranked_or_the_absolute_list(tmp_path):
+    # Six consecutive days at 45 C: the six hottest days and the six largest
+    # warm anomalies in the record, all one episode. Both lists must take
+    # every other day of it (three slots) and fill the rest from elsewhere.
+    con = store.connect(tmp_path)
+    spell = [dt.date(1995, 7, 10) + dt.timedelta(days=i) for i in range(6)]
+    _make_station(
+        con,
+        tmp_path,
+        "WAVE",
+        1960,
+        2019,
+        overrides={("TMAX", d): 45.0 for d in spell},
+        seed=11,
+    )
+    f = _by_title(anomaly.run(con, _sel("WAVE"), top_n=5), "WAVE")["Largest warm anomalies (TMAX)"]
+
+    ranked = [dt.date.fromisoformat(e["end_date"]) for e in f.evidence["events"]]
+    absolute = [dt.date.fromisoformat(a["date"]) for a in f.evidence["absolute"]]
+    for taken in (ranked, absolute):
+        assert len(taken) == 5
+        assert sorted(d for d in taken if d in spell) == [spell[0], spell[2], spell[4]]
+        for i, a in enumerate(taken):
+            for b in taken[i + 1 :]:
+                assert abs((a - b).days) > 1
+
+
 def test_top_events_do_not_overlap(tmp_path):
     con = store.connect(tmp_path)
     _make_station(con, tmp_path, "S", 1960, 2019, seed=2)
@@ -233,6 +304,11 @@ def test_top_events_do_not_overlap(tmp_path):
         if k == 1:
             dates = [dt.date.fromisoformat(e["date"]) for e in f.evidence["absolute"]]
             assert len(dates) == 5 and len(set(dates)) == 5
+            # the absolute list is suppressed at k = 1 too, so distinct is not
+            # enough: consecutive days of one spell must not take two slots
+            for i, a in enumerate(dates):
+                for b in dates[i + 1 :]:
+                    assert abs((a - b).days) > 1
 
 
 def test_titles_and_directions_per_element(tmp_path):
@@ -389,6 +465,64 @@ def test_keying_error_is_screened_out_and_listed(tmp_path):
     # a low event is screened against the neighbour minimum: nothing planted, nothing removed
     assert a["Largest cold anomalies (TMIN)"].evidence["screened_out"] == []
     assert "0 candidate(s) screened out" in a["Largest cold anomalies (TMIN)"].detail
+
+
+def test_screen_abstains_below_the_neighbour_quorum(tmp_path):
+    # The same bogus 34 C July TMIN as above, but only TWO neighbours observed
+    # that day. Below MIN_NEIGHBOURS the screen must abstain: report the count,
+    # leave neighbour_gap null and keep the value, so the reader sees a suspect
+    # record rather than a record deleted on the word of one or two stations.
+    # N3 exists only so the selection is larger than MIN_NEIGHBOURS and the
+    # grid is built at all; its record stops long before the bad day.
+    con = store.connect(tmp_path)
+    bad = dt.date(1995, 7, 15)
+    _make_station(
+        con, tmp_path, "A", 1960, 2019, overrides={("TMIN", bad): 34.0}, seed=10, weather_seed=1
+    )
+    for i, sid in enumerate(("N1", "N2")):
+        _make_station(con, tmp_path, sid, 1990, 1999, seed=20 + i, weather_seed=1)
+    _make_station(con, tmp_path, "N3", 1960, 1969, seed=25, weather_seed=1)
+
+    f = _by_title(anomaly.run(con, _sel("A", "N1", "N2", "N3")), "A")[
+        "Largest warm anomalies (TMIN)"
+    ]
+    assert f.evidence["screened_out"] == []
+    lead = f.evidence["events"][0]
+    assert lead["end_date"] == bad.isoformat() and lead["value"] == 34.0
+    # two reporting neighbours is one short: counted, not acted on
+    assert lead["neighbours"] == 2 and lead["neighbour_gap"] is None
+    assert "neighbour_anomaly" not in lead
+    assert f.evidence["absolute"][0]["date"] == bad.isoformat()
+    assert "0 candidate(s) screened out" in f.detail
+    # the same value with three reporting neighbours IS screened out, so the
+    # abstention above is the quorum and not something else about the fixture
+    _make_station(con, tmp_path, "N4", 1990, 1999, seed=26, weather_seed=1)
+    g = _by_title(anomaly.run(con, _sel("A", "N1", "N2", "N3", "N4")), "A")[
+        "Largest warm anomalies (TMIN)"
+    ]
+    (gone,) = g.evidence["screened_out"]
+    assert gone["end_date"] == bad.isoformat() and gone["neighbours"] == 3
+
+
+def test_the_screen_is_skipped_only_below_a_selection_of_min_neighbours_plus_one(tmp_path):
+    # The grid is built when the selection holds more than MIN_NEIGHBOURS
+    # stations. At exactly MIN_NEIGHBOURS the screen can never reach quorum, so
+    # it is not run and the detail must say so rather than claim a clean sweep.
+    con = store.connect(tmp_path)
+    for i, sid in enumerate(("A", "N1", "N2", "N3")):
+        _make_station(con, tmp_path, sid, 1960, 2019, seed=40 + i, weather_seed=5)
+
+    three = _by_title(anomaly.run(con, _sel("A", "N1", "N2")), "A")["Largest cold anomalies (TMIN)"]
+    assert "Neighbour screen not run: fewer than 4 stations selected." in three.detail
+    assert "screened out" not in three.detail
+    assert "neighbours" not in three.evidence["events"][0]
+
+    four = _by_title(anomaly.run(con, _sel("A", "N1", "N2", "N3")), "A")[
+        "Largest cold anomalies (TMIN)"
+    ]
+    assert "candidate(s) screened out by the neighbour gap" in four.detail
+    assert "Neighbour screen not run" not in four.detail
+    assert four.evidence["events"][0]["neighbours"] == 3
 
 
 def test_regional_outbreak_survives_the_screen_and_a_lone_spike_does_not(tmp_path):

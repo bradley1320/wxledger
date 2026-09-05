@@ -534,7 +534,7 @@ def test_load_file(tmp_path):
             "SELECT table_name FROM information_schema.tables WHERE table_type LIKE 'LOCAL%'"
         ).fetchall()
     }
-    assert not names & {"se_raw", "se_states"}
+    assert not names & {"se_raw", "se_states", "se_cname", "se_loc", "se_map"}
 
 
 def test_load_file_state_filter(tmp_path):
@@ -547,6 +547,191 @@ def test_load_file_state_filter(tmp_path):
     # Unpadded codes are accepted; an empty list loads nothing.
     assert storm_events.load_file(con, gz, state_fips=["5", "40"]) == (3, 3)
     assert storm_events.load_file(con, gz, state_fips=[]) == (0, 0)
+
+
+def _seed_counties(con, rows) -> None:
+    con.executemany("INSERT OR REPLACE INTO counties VALUES (?, ?, ?, 35.0, -94.0, 1000.0)", rows)
+
+
+def _via(con) -> dict:
+    return {
+        r[0]: (r[1], r[2])
+        for r in con.execute("SELECT source_id, county_fips, via FROM event_counties").fetchall()
+    }
+
+
+def test_zone_rows_with_no_edition_fall_back_to_cz_name(tmp_path):
+    """AR retired zones 003..041 before either obtainable NWS edition, so 1,416
+    rows reached no county at all and nothing said so. CZ_NAME recovers them as
+    via='zone_name'; a zone whose name is not a county stays unmapped and is
+    counted, never silently dropped."""
+    con = store.connect(tmp_path)
+    seed_geo(con)
+    _seed_counties(con, [("05101", "AR", "Newton County"), ("05141", "AR", "Van Buren County")])
+    rows = [
+        dict(WINTER_STORM_2011, EVENT_ID="900001", CZ_FIPS="012", CZ_NAME="NEWTON"),
+        dict(WINTER_STORM_2011, EVENT_ID="900002", CZ_FIPS="023", CZ_NAME="VAN BUREN"),
+        # Retired zone, descriptive name: no county to be had.
+        dict(WINTER_STORM_2011, EVENT_ID="900003", CZ_FIPS="045", CZ_NAME="NORTHERN BLUE RIDGE"),
+        # Zone 119 is in zone_counties: the real mapping still wins.
+        dict(WINTER_STORM_2011, EVENT_ID="900004"),
+    ]
+    gz = write_fixture(tmp_path / "z.csv.gz", rows)
+    stats: dict = {}
+    assert storm_events.load_file(con, gz, state_fips=None, stats=stats) == (4, 3)
+    assert _via(con) == {
+        "900001": ("05101", "zone_name"),
+        "900002": ("05141", "zone_name"),
+        "900004": ("05033", "zone"),
+    }
+    assert stats["rows_zone_name"] == 2
+    assert stats["rows_unmapped_zone"] == 1
+    assert stats["rows_dropped_county"] == 0
+
+
+def test_zone_name_fallback_never_overrides_a_known_zone(tmp_path):
+    """On zones the correlation file DOES know, the name match disagrees with
+    the real fan-out on 1,108 of 415,640 national rows, so it must stay a last
+    resort: here zone 119 is Northern Crawford but names Sebastian County."""
+    con = store.connect(tmp_path)
+    seed_geo(con)
+    _seed_counties(con, [("05131", "AR", "Sebastian County")])
+    gz = write_fixture(tmp_path / "z2.csv.gz", [dict(WINTER_STORM_2011, CZ_NAME="SEBASTIAN")])
+    stats: dict = {}
+    storm_events.load_file(con, gz, state_fips=None, stats=stats)
+    assert _via(con) == {"280001": ("05033", "zone")}
+    assert stats["rows_zone_name"] == 0
+
+
+def test_county_branch_prefers_cz_name_over_a_sequence_number(tmp_path):
+    """CZ_FIPS is not always a county FIPS: OK 1996 rows carry a sequence
+    number under CZ_TYPE='C', which lands the event on a real but wrong county
+    (027/GRADY -> 40027 Cleveland). An unambiguous CZ_NAME overrides it. A
+    legacy compound name matches nothing and must leave the FIPS alone."""
+    con = store.connect(tmp_path)
+    seed_geo(con)
+    _seed_counties(
+        con,
+        [
+            ("40027", "OK", "Cleveland County"),
+            ("40051", "OK", "Grady County"),
+            ("40087", "OK", "McClain County"),
+        ],
+    )
+    rows = [
+        # Wrong county: FIPS says Cleveland, the name says Grady.
+        dict(TORNADO_1950, EVENT_ID="910001", CZ_FIPS="027", CZ_NAME="GRADY"),
+        # Right county: name and FIPS agree, so nothing moves.
+        dict(TORNADO_1950, EVENT_ID="910002", CZ_FIPS="027", CZ_NAME="CLEVELAND"),
+        # Decorated legacy name, valid FIPS: no exact match, keep the FIPS.
+        dict(TORNADO_1950, EVENT_ID="910003", CZ_FIPS="051", CZ_NAME="GRADY AND MCCLAIN"),
+        # FIPS that exists nowhere, but the name is unambiguous.
+        dict(TORNADO_1950, EVENT_ID="910004", CZ_FIPS="046", CZ_NAME="MCCLAIN"),
+    ]
+    gz = write_fixture(tmp_path / "c.csv.gz", rows)
+    stats: dict = {}
+    assert storm_events.load_file(con, gz, state_fips=None, stats=stats) == (4, 4)
+    assert _via(con) == {
+        "910001": ("40051", "county_name"),
+        "910002": ("40027", "county"),
+        "910003": ("40051", "county"),
+        "910004": ("40087", "county_name"),
+    }
+    assert stats["rows_county_name"] == 2
+    assert stats["rows_dropped_county"] == 0
+
+
+def test_county_branch_keeps_retired_fips_and_drops_only_junk(tmp_path):
+    """The counties table is the 2024 gazetteer and knows no retired code, so
+    validating against it would delete 12,903 rows nationally (every one of
+    Connecticut's 4,392 among them). A FIPS it does not know is kept and
+    counted; only '000' with no name to fall back on is dropped."""
+    con = store.connect(tmp_path)
+    seed_geo(con)
+    # Bedford County (51019) is seeded because it is in the real gazetteer: the
+    # retired code must survive the CZ_NAME route as well as the FIPS one.
+    _seed_counties(con, [("51019", "VA", "Bedford County")])
+    rows = [
+        # Bedford city VA, a real county equivalent until 2013, absent from 2024.
+        # NCEI decorates independent cities '(C)', which is what stops the name
+        # route folding the city into the county that surrounds it.
+        dict(
+            TORNADO_1950, EVENT_ID="920001", STATE_FIPS="51", CZ_FIPS="515", CZ_NAME="BEDFORD (C)"
+        ),
+        dict(TORNADO_1950, EVENT_ID="920002", CZ_FIPS="000", CZ_NAME=""),
+    ]
+    gz = write_fixture(tmp_path / "d.csv.gz", rows)
+    stats: dict = {}
+    assert storm_events.load_file(con, gz, state_fips=None, stats=stats) == (2, 1)
+    assert _via(con) == {"920001": ("51515", "county")}
+    assert stats["rows_unknown_fips"] == 1
+    assert stats["rows_dropped_county"] == 1
+
+
+def test_the_cz_name_match_is_exact_never_a_prefix(tmp_path):
+    """A prefix match would move 7,991 rows onto the wrong county nationally:
+    GRAYSON onto Gray, HARRISON onto Harris, CLAYTON onto Clay (Iowa really has
+    both, at the adjacent codes 041 and 043), and every decorated independent
+    city -- 'RICHMOND (C)', 'ST. LOUIS (C)' -- off its own FIPS onto the county
+    of the same name. Exactness is also what leaves the compound legacy names
+    alone, so it is pinned here rather than left to the reader."""
+    con = store.connect(tmp_path)
+    seed_geo(con)
+    _seed_counties(
+        con,
+        [
+            ("19041", "IA", "Clay County"),
+            ("19043", "IA", "Clayton County"),
+            ("51159", "VA", "Richmond County"),
+            ("51760", "VA", "Richmond city"),
+        ],
+    )
+    rows = [
+        # FIPS and name agree on the longer name: nothing may move.
+        dict(TORNADO_1950, EVENT_ID="960001", STATE_FIPS="19", CZ_FIPS="043", CZ_NAME="CLAYTON"),
+        # The real Iowa slip: Clay's code under Clayton's name. The name wins.
+        dict(TORNADO_1950, EVENT_ID="960002", STATE_FIPS="19", CZ_FIPS="041", CZ_NAME="CLAYTON"),
+        # An independent city as NCEI writes it: stays on its own FIPS.
+        dict(
+            TORNADO_1950, EVENT_ID="960003", STATE_FIPS="51", CZ_FIPS="760", CZ_NAME="RICHMOND (C)"
+        ),
+    ]
+    gz = write_fixture(tmp_path / "e.csv.gz", rows)
+    stats: dict = {}
+    storm_events.load_file(con, gz, state_fips=None, stats=stats)
+    # Every event keeps exactly one county row: a prefix join would emit two.
+    assert sorted(
+        con.execute("SELECT source_id, county_fips, via FROM event_counties").fetchall()
+    ) == [
+        ("960001", "19043", "county"),
+        ("960002", "19043", "county_name"),
+        ("960003", "51760", "county"),
+    ]
+    assert stats["rows_county_name"] == 1
+
+
+def test_unmapped_rows_reach_the_ingest_log(tmp_path, monkeypatch):
+    """The loss has to be impossible to miss: rows_dropped counts every event
+    that reached no county, and the note names the routes taken."""
+    rows = [
+        dict(WINTER_STORM_2011, EVENT_ID="930001", CZ_FIPS="045", CZ_NAME="NORTHERN BLUE RIDGE"),
+        dict(WINTER_STORM_2011, EVENT_ID="930002", CZ_FIPS="012", CZ_NAME="NEWTON"),
+        dict(TSTM_WIND, EVENT_ID="930003", CZ_FIPS="000", CZ_NAME=""),
+    ]
+    _patch_year_download(monkeypatch, rows)
+    con = store.connect(tmp_path)
+    seed_geo(con)
+    _seed_counties(con, [("05101", "AR", "Newton County")])
+    fn = "StormEvents_details-ftp_v1.0_d2011_c20260323.csv.gz"
+    r = storm_events.fetch_year(con, 2011, fn, tmp_path, state_fips=["05"])
+    assert (r["rows_unmapped_zone"], r["rows_dropped_county"], r["rows_dropped"]) == (1, 1, 2)
+    url, loaded, note = _log(con, 2011)
+    assert (loaded, note) == (3, "states=05; unmapped_zone=1, dropped_county=1, zone_name=1")
+    assert con.execute(
+        "SELECT rows_dropped FROM ingest_log WHERE key = 'storm_events:2011'"
+    ).fetchone() == (2,)
+    # The note still parses as a state list, which decides the next skip.
+    assert storm_events._parse_note_states(note) == {"05"}
 
 
 def test_load_file_reissue_moves_county(tmp_path):
@@ -597,6 +782,12 @@ def test_fetch_year_skip_and_superset(tmp_path, monkeypatch):
         "rows_loaded": 2,
         "rows_counties": 2,
         "rows_rejected": 0,
+        "rows_dropped": 0,
+        "rows_unmapped_zone": 0,
+        "rows_dropped_county": 0,
+        "rows_zone_name": 0,
+        "rows_county_name": 0,
+        "rows_unknown_fips": 0,
         "skipped": False,
     }
     assert _log(con, 2011) == (storm_events.BASE_URL + fn, 2, "states=05")

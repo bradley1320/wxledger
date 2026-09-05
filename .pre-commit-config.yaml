@@ -1,7 +1,8 @@
 # The only BLOCKING gate available on a Free personal account: branch protection
 # and required status checks are Pro-only on private repos (verified: the API
 # returns 403 "Upgrade to GitHub Pro or make this repository public"). So CI is
-# advisory and this is the real guard.
+# advisory and this is the real guard -- which is why it runs tests as well as
+# lint: a gate that only checks formatting blocks nothing that matters.
 #
 #   uv tool install pre-commit && pre-commit install
 repos:
@@ -27,3 +28,45 @@ repos:
     rev: v8.30.0
     hooks:
       - id: gitleaks
+
+  # Tests. Lint and secret hooks alone let a commit that inverts the FDR
+  # correction or blunts a detector through the only gate this account has.
+  #
+  # The whole suite is 6 to 7 minutes, which is long enough that the hook gets
+  # uninstalled within a week, so the commit gate runs the four cheap files
+  # (51 tests; 55 and 61 s on two back-to-back runs with the machine busy) and
+  # CI -- advisory, but it does run everything -- covers the rest. The four are
+  # chosen for what they guard per second, not merely for speed: fdr is every
+  # q-value in the ledger, import_surface is the pandas/xclim/numba boundary,
+  # and records and homogeneity are the two detectors whose findings the report
+  # leads with. The slow files are the gap this accepts, and anomaly is the
+  # expensive one: 95 s on its own for 29 tests, because six of them call
+  # anomaly.run over a 60-year synthetic station. Run the lot by hand with:
+  #   pre-commit run --hook-stage manual pytest-all
+  #
+  # `language: system` because the suite needs the project's own environment;
+  # uv syncs it, so no pre-commit-managed venv can stand in. `files:` keeps a
+  # README-only or workflow-only commit from paying for a test run, but does
+  # include uv.lock: a scipy or numpy bump moves p-values and is exactly what
+  # the subset is here to catch.
+  - repo: local
+    hooks:
+      - id: pytest-fast
+        name: pytest (fast subset)
+        entry: uv run pytest -q -x --no-header
+        args:
+          - tests/test_fdr.py
+          - tests/test_import_surface.py
+          - tests/test_records.py
+          - tests/test_homogeneity.py
+        language: system
+        pass_filenames: false
+        files: ^(src/wxledger/.*\.py|tests/.*\.py|pyproject\.toml|uv\.lock)$
+
+      - id: pytest-all
+        name: pytest (whole suite)
+        entry: uv run pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
