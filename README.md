@@ -12,7 +12,7 @@ uv run wxledger status
 
 `--county 05033`, `--county "Crawford, AR"` and `--state AR` work in place of `--place`. Raw downloads and the DuckDB file live under `data/`; delete it to start over.
 
-**State:** fetch, scan and report run end to end for one area. First area is Van Buren, Arkansas: 39 long-record stations within 50 miles (including both Fort Smith ids) and 11 counties in AR and OK. Findings are unreviewed candidates until the review pass has been over them. See [STATE.md](STATE.md).
+**State:** fetch, scan and report run end to end, and the first ledger has been through an adversarial review that rewrote three detectors and added two more. Van Buren, Arkansas at 50 miles: 39 stations, 11 counties, 614 candidates of which 57 are tested. See [STATE.md](STATE.md) for what survived.
 
 ## What it will do
 
@@ -38,7 +38,7 @@ The second half is not optional. A scanner that runs 500 tests finds 25 "signifi
 - **One event table.** Every source maps to the same shape: source, source id, type, start, end, county code, lat/lon, magnitude, narrative, reporting office, ingested-at. Anomalies the scanner derives from station data land there too, tagged with provenance.
 - **Load by area, not all at once.** Pick a city and radius, a county, or a state. The fetcher resolves that to a station list and a county list, pulls just those, and adds them to the store. Areas accumulate, so nationwide is what the store grows into, not a prerequisite. A full backfill stays available as a batch job for the detectors that need every county as a reference population.
 - **Location is a parameter.** Van Buren is the first value passed in, never a constant in the code.
-- **Detectors planned:** records and top-N for the calendar date, anomaly against a smoothed day-of-year climatology with return periods, matrix profile discords and motifs, trend and changepoint on annual climate indices, seasonal clustering of storm events tested against the SPC regional curve, and holdout confirmation (anything found on 1900 to 2000 must hold on 2001 onward).
+- **Detectors:** `records` (record highs against lows, tested on episodes), `anomaly` (empirical return periods against a day-of-year pool, neighbour-screened), `seasonality` (a county's storm calendar against a neighbour ring, on distinct storm days), `trend` (Theil-Sen and Mann-Kendall on annual series). `homogeneity` screens every station against its neighbours first, so a thermometer change is not read as weather.
 
 ## Layout
 

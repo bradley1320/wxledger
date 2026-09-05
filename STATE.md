@@ -5,35 +5,46 @@ believes it.*
 
 ## What's done
 - 2026-09-04: Scaffolded from the house template: uv + ruff + pytest + CI + pre-commit.
-- 2026-09-04: The pipeline works end to end for one area. `store.py` (DuckDB
-  schema), `area.py` (place/county/state to stations and counties via the
-  Census gazetteer and the GHCN inventory), `ghcn.py` (per-station files to
-  `daily_obs`, tenths converted, QFLAG dropped), `storm_events.py` (yearly
-  NCEI files to `events` and `event_counties`, zone rows fanned out through the
-  NWS correlation file), three detectors (`records`, `anomaly`,
-  `seasonality`), `fdr.py`, `findings.py`, `report.py`, and the CLI.
-- First run, Van Buren AR at 50 mi: 39 stations, 11 counties (AR and OK),
-  4.3 M daily observations, 129 k events since 1950, 599 candidate findings of
-  which 83 carry a q-value. Fetch 55 s with a warm cache, scan 30 s.
-- 123 tests, offline by default; four live-network tests behind WXLEDGER_NET.
+- 2026-09-04: Pipeline end to end. `store.py` (DuckDB schema), `area.py`
+  (place/county/state to stations and counties), `ghcn.py`, `storm_events.py`,
+  `fdr.py`, `findings.py`, `report.py`, CLI.
+- 2026-09-05: First ledger reviewed by 44 agents, and the review rewrote the
+  science. `homogeneity.py` screens each station against its twelve nearest
+  long-record neighbours and separates steps from drift. `trend.py` is new.
+  `records`, `anomaly` and `seasonality` were rebuilt to the review's findings.
+  `report.py` renders per detector.
+- 2026-09-05 second run, Van Buren AR at 50 mi: 614 findings, 57 tested,
+  report 124 KB (was 1.3 MB). Scan 47 s. 196 tests, CI green.
+
+## What survived, and what did not
+- **Precipitation is up.** Annual precipitation rose about 13 percent (1990
+  onward against before) across 28 stations, 27 of which agree on the sign;
+  q 0.013, holdout confirmed. One-inch rain days rose too, q 0.021. This is
+  the finding the first ledger could not report at all.
+- **Record highs beat record lows.** Fort Smith airport 69 to 13 in 2017 to
+  2026 (q under 0.001, no station break). Pooled over the three stations with
+  no suspected break, 152 to 57, q 0.002. Five more stations show the same
+  sign but carry a suspected station change and are tagged, not counted.
+- **Every seasonality finding collapsed.** Nothing reaches q 0.05, against 16
+  in the first run. "Hail in Crawford peaks 16 days earlier" became "calendar
+  matches its neighbours within 200 km" at q 0.97 once the baseline was a
+  neighbour ring and the sample was storm days rather than storm reports.
+  One holdout is confirmed, against 49 of 60 under the old sign-only rule.
 
 ## What's next
-1. Review pass over the first ledger: which candidates are artifacts (station
-   moves, closed stations, reporting bias, the pooled AR+OK baseline) and which
-   are worth a closer look. Promote or reject in `findings.status`.
-2. Seasonality baseline: compare a county with its neighbours within a radius,
-   not with the rest of two pooled states. Most "peaks earlier" findings in the
-   first run read as the Arkansas-versus-Oklahoma seasonal gradient, not as
-   anything about one county.
-3. Report: the 459 anomaly findings make `findings.md` 1.3 MB. Render anomaly
-   as one compact table per station, and add plots (matplotlib as an extra).
-4. Records: a station that closed in 1994 gets a 1985 to 1994 window; say so
-   in the title (done) and consider excluding stations closed before 2000 from
-   the recent-records comparison.
-5. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+1. Review the second ledger. It is smaller and the obvious artifacts are gone,
+   so the question now is whether the survivors hold and what the anomaly
+   section (still 459 descriptive findings) is worth.
+2. Anomaly is still descriptive only and the largest part of the report.
+   Decide whether it earns its space or should collapse to a per-station table.
+3. The `station-break` tag fires on a break anywhere in the record, which is
+   right for a record comparison but blunt. Distinguish a break inside the
+   recent window from one decades earlier.
+4. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
-6. County polygons instead of centroid radii; Connecticut counties and Puerto
+5. County polygons instead of centroid radii; Connecticut counties and Puerto
    Rico in the gazetteer; retired NWS zones via CZ_NAME matching.
+6. A second area, to see what the pipeline does somewhere it was not tuned.
 
 ## What's blocked
 Nothing.
