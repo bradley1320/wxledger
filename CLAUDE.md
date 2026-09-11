@@ -112,6 +112,24 @@ adherence measurably drops.
   anomaly away, and z-normalised matrix-profile distance erases amplitude.
   Always measure power beside the null, and never let a builder self-certify
   either: the one engine whose skeptic never ran shipped both problems.
+- **A spatial excess in Storm Events is usually a map of how it is recorded.**
+  On the first real scan all six significant clusters were bookkeeping.
+  "Measured" wind piles up at anemometers (19 of 20 Fort Smith airport rows are
+  the ASOS itself; the Oklahoma Mesonet does the same, and `_wind_stations` only
+  sees GHCN stations). "Flood" is a river gauge crossing flood stage, so a place
+  with no gauge shows "no floods". A tornado is filed once per county it crosses
+  and each piece starts on the line, so a three-county corner collects double
+  units: count distinct tracks, not rows.
+- **The scan's all-reports baseline is not neutral for tornadoes.** Reports
+  follow people; within one storm, empty cells carry about 1.8 times their share
+  of F1+ tornadoes and busy town cells about 0.4. So a named tornado excess lands
+  in open country and a deficit on a town, for reasons unrelated to weather. Its
+  titles also quote a naive share ratio about three times the tested effect:
+  read observed over expected, not the "11x".
+- **The break screen misses observation-time changes that do not move the
+  mean.** An evening-to-morning switch cuts TMIN's day-to-day variability without
+  a step in its level, and it became the sweep's top result by p. BY is what kept
+  it from being titled: under BH, 17 series would have been, led by the artifact.
 
 ### Code
 - **Never `.to_pandas()`, `.pl()`, or `.fetchall()` a nationwide table.**

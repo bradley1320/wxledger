@@ -23,6 +23,8 @@ believes it.*
   textbook null gave 13.4), `sweep` (every element x statistic x percentile
   threshold x window, about 324 series per area), `motifs` (stumpy matrix
   profile, surrogate null). All three run by default. 452 tests.
+- 2026-09-10: First real run of the engines (Van Buren, 4 min 39 s for all
+  seven detectors) and a 33-agent review of what they found. See below.
 
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
@@ -55,33 +57,76 @@ visible rather than quietly overwritten.*
   while afternoons do not, which is the documented Southeast warming hole, reached
   from raw station files without being told to look for it.
 
+## What the engines found on real data, and what they did not
+*Van Buren, 2026-09-10. 1,157 tests across the three engines; six cleared
+q 0.05, all from scan; none survived review.*
+
+- **Every significant scan cluster was bookkeeping.** Measured thunderstorm
+  wind at 10.9 times the local rate in one cell is the Fort Smith airport ASOS:
+  19 of its 20 rows are the airport's own sensor, and all thunderstorm wind in
+  that cell is at expectation (41 against 38.6). A tornado excess at the
+  Adair/Washington/Crawford corner is five tornadoes, each filed in two or three
+  county pieces; counted as whole paths, five within six miles in 31 years is
+  ordinary, and it did not repeat on 2011 onward alone (p 0.24). A tornado
+  deficit near Ozark is a town, and its title is false: two F1+ tornadoes
+  began within 10 km of its centre. "No floods in Sequoyah County 2019-2021" is
+  a place with no river gauge.
+- **sweep and motifs named nothing.** sweep's best q was 0.11; it re-found the
+  known nightly warming and wetter years but could not declare either (q 0.22
+  and 0.70). Its top result by p was an observation-time artifact, and
+  Benjamini-Yekutieli is what kept it from being titled; under BH, 17 series
+  would have been. motifs sat at its own null: 360 tests, lowest q 0.816.
+- **Real but not significant, and new because nothing else reads them:** two
+  stations' snow-depth motifs independently pair the Jan 1988 and Jan 2000
+  storms; Fort Smith's 2011-2012 wind year was missing its usual spring gust
+  peak, traced 90 km away at Drake Field too.
+- **What the user asked for, and why the engines could not answer it.** Repeat
+  tornado strikes need whole tracks counted against land area with a population
+  control; scan by design only asks which of two places one storm treated
+  differently. Snow storms are invisible: every winter Storm Events row here is a
+  zone row with no location (239 Winter Storm rows, all skipped), no winter (DJF)
+  snow series was tested, and motifs misses multi-day events. Lightning cannot be
+  answered from this data: 39 reports in 30 years, logged only on damage.
+- **Lead, not finding** (a reviewer's own track count, no engine): Van Buren is
+  in the top 3 percent of the area for distinct F1+ tornadoes within six miles,
+  9 since 1996 and 17 since 1950 -- which is also where the buildings are, and a
+  tornado must damage something to be rated.
+
 ## What's next
-1. **Run the three engines on real data and review what they find.** They are
-   built and calibrated on synthetic nulls only; no real-area ledger holds
-   their output yet. Van Buren first, since its trend findings are the
-   best-understood baseline to compare against.
-2. **motifs is nearly deaf.** Conservative (0.006 under the null) but it finds
+1. **Build the detector the user actually asked for: distinct tornado tracks
+   per land area, with a population control.** Every engine missed it by
+   design. Count whole paths, not county pieces; scan's episode-blocked null
+   cannot ask "does this place get more storms" at all.
+2. **Make snow visible.** Add SNOW and SNWD to records and anomaly; test DJF
+   snow in sweep (it was never tested); handle presumed-zero coop days.
+3. **Fix what misleads the reader now:** scan titles quote a share ratio
+   about three times the tested effect; the report calls sweep's q
+   Benjamini-Hochberg; motifs rows sort by station name within tied q, so
+   the lowest-p row ranks 273rd and never shows; `_wind_stations` cannot see
+   the Oklahoma Mesonet; the break screen misses observation-time changes
+   that alter variability without moving the mean.
+4. **motifs is nearly deaf.** Conservative (0.006 under the null) but it finds
    an 8-sigma 5-day spike 6 percent of the time, flat in the spike's size.
    Profile short windows at full resolution rather than after downsampling to
    6,000 points, and add stumpy's non-normalised mode so amplitude counts.
-3. **sweep traded power for its guarantee.** Benjamini-Yekutieli took its
+5. **sweep traded power for its guarantee.** Benjamini-Yekutieli took its
    null discoveries from 0.106 to 0 of 500, and a July-only trend of 1.2 C per
    decade is now found a third of the time. A dependence-aware procedure that
    is less conservative than BY (a resampling-based FDR over the whole family)
    would recover some power without giving up the guarantee.
-4. The anomaly detector is still descriptive only (459 findings for Van Buren)
+6. The anomaly detector is still descriptive only (459 findings for Van Buren)
    and the largest part of the report. Decide whether it earns its space or
    should collapse to a per-station table; motifs overlaps it once it can see
    amplitude.
-5. The `station-break` tag fires on a break anywhere in the record, which is
+7. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-6. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+8. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
-7. County polygons instead of centroid radii; Connecticut counties and Puerto
+9. County polygons instead of centroid radii; Connecticut counties and Puerto
    Rico in the gazetteer. (Retired NWS zones are handled: the CZ_NAME fallback
    was built in the 2026-09-05 audit fixes and unmapped rows are now counted.)
-8. A second area, to see what the pipeline does somewhere it was not tuned.
+10. A second area, to see what the pipeline does somewhere it was not tuned.
 
 ## What's blocked
 Nothing.
