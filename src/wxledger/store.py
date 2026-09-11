@@ -160,6 +160,48 @@ CREATE TABLE IF NOT EXISTS station_breaks (
 -- transitions) recorded for the report but not used to tag findings.
 ALTER TABLE station_breaks ADD COLUMN IF NOT EXISTS kind VARCHAR DEFAULT 'step';
 
+-- SPC's "actual tornadoes" file: ONE ROW PER TORNADO, whole track, no county
+-- or state pieces. Storm Events files a tornado once per county it crosses and
+-- starts each piece on the county line, so a three-county corner collects
+-- double rows; the first real scan read that as a hotspot. Count tracks here,
+-- never Storm Events rows. National, about 73,000 rows, so it is loaded whole.
+CREATE TABLE IF NOT EXISTS tornado_tracks (
+    track_id  VARCHAR PRIMARY KEY,  -- hash of the row: (yr, om) repeats 3 times
+    om        VARCHAR NOT NULL,     -- SPC tornado number, as SPC writes it
+    yr        INTEGER NOT NULL,
+    date      DATE    NOT NULL,
+    time      VARCHAR,
+    tz        INTEGER,              -- 3 = CST for almost every row
+    state     VARCHAR NOT NULL,     -- 2-letter, the state the track begins in
+    mag       INTEGER,              -- F/EF rating; NULL where SPC writes -9
+    inj       INTEGER,
+    fat       INTEGER,
+    loss      DOUBLE,
+    slat      DOUBLE  NOT NULL,
+    slon      DOUBLE  NOT NULL,
+    elat      DOUBLE,               -- NULL where SPC writes 0: no end recorded
+    elon      DOUBLE,
+    len_mi    DOUBLE,
+    wid_yd    DOUBLE,
+    ns        INTEGER,              -- states the track crossed
+    fips      VARCHAR[],            -- 5-digit county FIPS the track touched
+    fc        INTEGER               -- 1 where a -9 rating was later estimated
+);
+
+-- Census tract populations at their population-weighted centroids. The
+-- tornado detector needs population because a tornado has to damage something
+-- to be rated F1 or above, so rated tracks follow structures as well as
+-- weather. A snapshot per census: using 2020 for a 1950 tornado assumes towns
+-- stay where they are, which is roughly but not exactly true.
+CREATE TABLE IF NOT EXISTS tract_population (
+    vintage    INTEGER NOT NULL,    -- census year
+    geoid      VARCHAR NOT NULL,    -- state + county + tract, 11 digits
+    population INTEGER NOT NULL,
+    lat        DOUBLE  NOT NULL,
+    lon        DOUBLE  NOT NULL,
+    PRIMARY KEY (vintage, geoid)
+);
+
 -- The candidate ledger. Detectors write here; the review layer changes status.
 CREATE TABLE IF NOT EXISTS findings (
     finding_id          VARCHAR PRIMARY KEY,   -- stable hash of detector|area|subject|title

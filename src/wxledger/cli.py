@@ -211,6 +211,17 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             loaded += 1
             print(f"  storm events {r['year']}: {r['rows_loaded']:,} rows")
     print(f"  storm events: {loaded} year(s) loaded, {skipped} already current")
+    # National and small (73k tracks, 85k tracts), so loaded whole whatever the
+    # area, like the gazetteer. Tornadoes are counted from SPC's whole tracks,
+    # never from Storm Events' county pieces; see spc.py.
+    from wxledger import population, spc
+
+    t = spc.ensure_tracks(con, args.data_dir, force=args.force)
+    how = "already current" if t["skipped"] else "loaded"
+    print(f"  tornado tracks ({t['file']}): {t['rows_loaded']:,} {how}")
+    p = population.ensure_population(con, args.data_dir, force=args.force)
+    how = "already current" if p["skipped"] else "loaded"
+    print(f"  tract population ({p['vintage']}): {p['rows_loaded']:,} {how}")
     return 0
 
 
