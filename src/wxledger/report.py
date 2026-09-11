@@ -5,9 +5,24 @@ findings.csv for sorting in a spreadsheet. The markdown opens with a short
 key, then a summary of the tested findings ranked by q, then one section per
 detector rendered in that detector's own shape: records as area-wide tables,
 anomaly as one compact block per station, seasonality as one block per
-county, trend as two tables. A detector this module does not know falls back
-to a generic walk of each finding's evidence. Nothing here changes the
-ledger; the report is a view of it.
+county, trend as two tables, scan as a table of clusters named by the counties
+they cover, motifs as one block per station, sweep as its significant series
+plus a census of how wide the search was. A detector this module does not know
+falls back to a generic walk of each finding's evidence. Nothing here changes
+the ledger; the report is a view of it.
+
+The three wide engines change what "too long" means. records, anomaly,
+seasonality and trend return tens to hundreds of rows each; sweep enumerates
+thousands of series and scan every window in the area, so a section that
+printed its input would be the whole document. Their renderers print the
+significant rows and say how many they left out, and the summary gives every
+detector the same room rather than letting the loudest one own it. findings.csv
+still carries every row either way: the markdown is the reading copy, not the
+archive. Measured on Van Buren (39 stations, 11 counties, 2026-09-05): 614
+findings from the first four detectors render to 142 KB, and the same ledger
+with scan's 32, motifs' 406 and sweep's 766 renders to 248 KB. The same
+renderers unfixed produced 4.65 MB, 4.45 MB of it two engines' rows walked one
+heading at a time.
 
 The first Van Buren report was 1.3 MB, 64 percent of it 420 structurally
 identical anomaly blocks, because every finding repeated its method text and
@@ -51,14 +66,32 @@ import duckdb
 from wxledger.store import utcnow
 
 # Sections come out in this order; detectors not listed follow alphabetically.
-DETECTOR_ORDER = ("records", "anomaly", "seasonality", "trend")
+DETECTOR_ORDER = ("records", "anomaly", "seasonality", "trend", "scan", "motifs", "sweep")
 MAX_TABLE_ROWS = 25
 MAX_MARGIN_ROWS = 25
 MAX_SCREENED_ROWS = 60
 MAX_STR = 200
 MAX_DEPTH = 3
+# The summary used to print every tested row. That was fine while a detector
+# ran a few hundred tests; sweep enumerates thousands of series and motifs
+# returns two findings per station and element, so an uncapped summary would
+# be most of the report -- and the loudest engine would own it. Each detector
+# gets the same room, its best rows by q, and the count left out is printed.
+MAX_SUMMARY_PER_DETECTOR = 20
+MAX_CLUSTER_ROWS = 40  # scan
+MAX_MOTIF_ROWS = 12  # motifs, per station and kind
+MAX_SWEEP_ROWS = 40  # sweep, per section
+# Of those 40, how many are held back for the smallest q values the interest
+# ranking would otherwise cut. See _sweep_shown.
+SWEEP_Q_RESERVE = 8
+MAX_CENSUS_WINDOWS = 24  # sweep, rows in the search-size table
+# The generic walk: an unknown detector, or a renderer that raised. One
+# heading per finding, so this is the cap that keeps a wide engine from
+# becoming the whole document. See _capped_generic.
+MAX_GENERIC_SECTIONS = 60
 DETAIL_Q = 0.1  # seasonality findings under this q print their detail paragraph
 SIGNIFICANT_P = 0.05  # marker threshold in the trend per-station table
+SIGNIFICANT_Q = 0.05  # what scan and sweep call significant when they rank
 P_MARK, BREAK_MARK = "†", "‡"
 
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -447,6 +480,10 @@ class _Ctx:
     breaks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     # station id -> {'decades': set of decades observed, 'first_year': int}
     coverage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 5-digit FIPS -> 'Crawford County, AR'. A spatial cluster is a place, and
+    # a reader should never have to decode a centroid; write_report fills this
+    # from the counties table for every FIPS the ledger mentions.
+    counties: dict[str, str] = field(default_factory=dict)
 
 
 def _detector_rank(name: str) -> tuple[int, str]:
@@ -456,6 +493,23 @@ def _detector_rank(name: str) -> tuple[int, str]:
 def _q_key(r: dict[str, Any]) -> tuple[int, float]:
     q = _num(r.get("q_value"))
     return (1, 0.0) if q is None else (0, q)
+
+
+def _significant(r: dict[str, Any], level: float = SIGNIFICANT_Q) -> bool:
+    """Does this row clear the display threshold?
+
+    Written out rather than spelled `(_num(r['q_value']) or 1.0) <= level`,
+    which is what two sections used to say and which is wrong at exactly the
+    place it matters: a q of 0.0 is falsy, so `or 1.0` turned the strongest
+    finding a run can produce into the weakest. q reaches 0.0 whenever a
+    detector's smallest p underflows -- records' binomtest is exactly 0.0 at
+    1,100 record days to 0 (measured), and BH carries a zero straight
+    through -- and the ledger's q is a plain DOUBLE that no engine-side floor
+    here can be relied on to have shaped. The symptom was a report whose
+    sweep section said 'No series reached q <= 0.05' above a summary listing
+    that series at '<0.001'. A missing or non-finite q is not significant."""
+    q = _num(r.get("q_value"))
+    return q is not None and q <= level
 
 
 def _sorted_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -485,9 +539,17 @@ def _is_regional(r: dict[str, Any], label: str) -> bool:
 
 
 def _subject_kind(r: dict[str, Any], label: str) -> str:
+    """'area' | 'county' | 'cluster' | 'station'.
+
+    scan's subject is the cluster it found -- '35.582,-94.236 r=42km' -- which
+    is neither a station nor a county, and counting it as a station put four
+    circles in the header's station count and sent them to load_breaks as
+    station ids. The detector decides, because only the detector knows."""
     if _is_regional(r, label):
         return "area"
-    return "county" if re.fullmatch(r"\d{5}", str(r.get("subject") or "")) else "station"
+    if re.fullmatch(r"\d{5}", str(r.get("subject") or "")):
+        return "county"
+    return "cluster" if str(r.get("detector") or "") == "scan" else "station"
 
 
 def _name(r: dict[str, Any]) -> str:
@@ -499,9 +561,16 @@ def _name(r: dict[str, Any]) -> str:
     return "" if n is None else str(n)
 
 
-def _where(r: dict[str, Any], label: str) -> str:
+def _where(r: dict[str, Any], label: str, ctx: _Ctx | None = None) -> str:
     if _is_regional(r, label):
         return "area"
+    if _subject_kind(r, label) == "cluster":
+        # A cluster's subject is its centre and radius ('35.314,-93.803
+        # r=25km'). The summary is where most readers meet it, and a centroid
+        # there undoes the whole point of naming the counties further down.
+        place = _cluster_place(_ev(r), ctx or _Ctx(label=label), [])
+        if place:
+            return place
     return f"{r.get('subject') or ''} {_name(r)}".strip()
 
 
@@ -677,6 +746,17 @@ def fmt_effect_row(r: dict[str, Any]) -> str:
                 return f"{slope} ({pct:+.0f}%)"
             if slope:
                 return slope
+        elif det == "scan":
+            obs, exp, rr = _cluster_counts(ev)
+            if rr is not None:
+                counts = f" ({obs:g} vs {exp:.1f})" if obs is not None and exp is not None else ""
+                return f"RR {rr:.2f}{counts}"
+        elif det == "sweep":
+            interest = _sweep_interest(r, ev)
+            effect = fmt_effect(r.get("effect_size"))
+            if interest is not None:
+                score = f"interest {interest:.3g}"
+                return f"{effect}, {score}" if effect else score
     except Exception:
         pass
     return fmt_effect(r.get("effect_size"))
@@ -698,6 +778,27 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
         )
         or "none in this area"
     )
+    # One BH family per detector is the contract every detector is written to,
+    # and it is also the one thing this document does to the arithmetic: n
+    # families each controlled at 0.05 is not one document controlled at 0.05.
+    # Under the global null with independent tests, Simes' identity makes each
+    # family's chance of at least one rejection exactly 0.05, so the document's
+    # is 1 - 0.95^n. Measured end to end through this renderer over 2,000 null
+    # draws (every p drawn Uniform(0,1), seven families): 610 draws showed at
+    # least one row at q <= 0.05, 0.305 with a 95% Wilson interval of 0.285 to
+    # 0.326, against the 0.302 the formula gives. Stating it is the difference
+    # between a reader who discounts one loud row in a quiet report and a
+    # reader who believes it.
+    n_families = len({str(r.get("detector") or "") for r in rows if _is_tested(r)})
+    family_note = ""
+    if n_families > 1:
+        chance = 1.0 - (1.0 - SIGNIFICANT_Q) ** n_families
+        family_note = (
+            f" Within one detector, never across the report: {n_families} detectors ran tests "
+            f"here, so even on data with no signal at all this document would be expected to "
+            f"show at least one row at q <= {SIGNIFICANT_Q:g} about {chance * 100:.0f}% of the "
+            "time (measured through this renderer on 2,000 null draws: 30.5%, 95% CI 28.5-32.6%)."
+        )
     return "\n".join(
         [
             "## How to read",
@@ -707,19 +808,30 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
             "signal, chance given how many tests ran); nothing here is a conclusion.",
             f"- **q.** Benjamini-Hochberg false-discovery rate within one detector run for this "
             f"area (tests per detector: {tests}). A q of 0.05 means about one row in twenty at "
-            "that level is chance. A raw p is never shown on its own.",
+            f"that level is chance. A raw p is never shown on its own.{family_note}",
             "- **Effect.** records: record-high days to record-low days (H:L) in the window. "
             "seasonality: percent of the county's storm days that would have to move to match "
             "the baseline calendar, and the shift of the peak in days (negative = earlier). "
-            "trend: change per decade in the series' own unit (mm, degC, days). anomaly rows "
-            "carry no test: a return period capped at the record length is a rank, not a "
-            "probability.",
+            "trend: change per decade in the series' own unit (mm, degC, days). scan: relative "
+            "risk of the cluster against its stratum's own baseline, with observed against "
+            "expected. sweep: the series' own effect and the engine's interest score, which is "
+            "what its ranking means. anomaly and motifs rows carry no test: a return period "
+            "capped at the record length, or a distance to the nearest matching shape, is a "
+            "rank, not a probability.",
+            "- **Nobody asked these questions.** scan, motifs and sweep enumerate their own "
+            "hypotheses -- every cluster of every event type in every stratum, every station's "
+            "own least-repeated window, every series at every window -- so the number of tests "
+            "behind one row is large and stated, and the q column is the only thing standing "
+            "between the reader and a search that was designed to find something. sweep's "
+            "section prints its census for exactly that reason.",
             "- **Holdout.** records: 'station-break' means a suspected station change (from "
             "station_breaks) sits inside the record period, so the count is right and the cause "
             "is probably the instrument. seasonality: 'sign+p', the second half of the record "
             "repeats the sign of the departure with a permutation p below 0.1 ('confirmed') or "
-            "does not ('unconfirmed'). trend: 'station halves', the two halves of the station "
-            "set agree in sign. 'n/a' means no holdout applies.",
+            "does not ('unconfirmed'). trend and sweep: the two halves of the station set agree "
+            "in sign. scan: the cluster is re-tested on the era's second half. motifs: "
+            "'station-break' again, the shape is dated within a year of a suspected station "
+            "change. 'n/a' means no holdout applies.",
             "- **Standing caveat.** Hundreds of tests ran, and q values near the threshold with "
             "small effects are what chance looks like; storm report counts rose severalfold "
             "after about 1990 from radar, spotters and population, not from more storms. A step "
@@ -729,7 +841,7 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
     )
 
 
-def _summary_table(rows: list[dict[str, Any]], label: str) -> str:
+def _summary_table(rows: list[dict[str, Any]], label: str, ctx: _Ctx | None = None) -> str:
     tested = sorted(
         (r for r in rows if _is_tested(r)),
         key=lambda r: (
@@ -741,15 +853,16 @@ def _summary_table(rows: list[dict[str, Any]], label: str) -> str:
     )
     if not tested:
         return "No tested findings: every row in this area is descriptive."
+    shown, dropped = _summary_rows(tested)
     show_status = any((r.get("status") or "candidate") != "candidate" for r in tested)
     header = ["Detector", "Where", "Finding", "q", "Effect", "Holdout"]
     if show_status:
         header.append("Status")
     body = []
-    for r in tested:
+    for r in shown:
         cells = [
             r.get("detector") or "",
-            _where(r, label),
+            _where(r, label, ctx),
             # The summary is the first table a reader meets and, for a records
             # row, the only one they may read. '77 to 22 in 2017 to 2026' over
             # a window where the years-before rule opened only 2022 onward is a
@@ -763,7 +876,33 @@ def _summary_table(rows: list[dict[str, Any]], label: str) -> str:
         if show_status:
             cells.append(r.get("status") or "")
         body.append(cells)
-    return _md_table(header, body)
+    table = _md_table(header, body)
+    if dropped:
+        table += (
+            f"\n\n... {_plural(dropped, 'more tested row')} not shown here; every one of them "
+            "is in its detector's section below and in findings.csv."
+        )
+    return table
+
+
+def _summary_rows(tested: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """(rows to print, rows left out). Each detector's best MAX_SUMMARY_PER_DETECTOR
+    by q, in the q order the caller already sorted them into.
+
+    One rule rather than a global cap, because the failure is not length but
+    monopoly: motifs found the same near-zero precipitation shape at 26
+    stations in one Van Buren run, every one of them at q below 0.001, and a
+    cap by rank alone would have pushed every other detector's findings off
+    the page with 26 restatements of one thing. What is left out is counted
+    under the table and lives in its detector's own section."""
+    keep: list[dict[str, Any]] = []
+    per: dict[str, int] = {}
+    for r in tested:
+        det = str(r.get("detector") or "")
+        per[det] = per.get(det, 0) + 1
+        if per[det] <= MAX_SUMMARY_PER_DETECTOR:
+            keep.append(r)
+    return keep, len(tested) - len(keep)
 
 
 # --------------------------------------------------------------------------- generic renderer
@@ -791,8 +930,34 @@ def _generic_sections(rows: list[dict[str, Any]], level: int = 3) -> list[str]:
     return [_finding_section(r, level) for r in _sorted_rows(rows)]
 
 
+def _one_line(exc: BaseException) -> str:
+    for line in str(exc).splitlines():
+        if line.strip():
+            return line.strip()
+    return exc.__class__.__name__
+
+
+def _capped_generic(rows: list[dict[str, Any]], level: int = 3) -> list[str]:
+    """The generic walk, but never the whole document.
+
+    One heading and one evidence table per finding is fine for the tens of
+    rows a question-led detector returns and ruinous for the thousands a wide
+    engine returns: the first render of this report was 4.65 MB, 4.45 MB of it
+    two engines walked one heading at a time. Any path that can meet a wide
+    engine's row count -- a detector this module has never heard of, or a
+    renderer that raised -- comes through here instead, best rows by q first."""
+    ordered = _sorted_rows(rows)
+    out = [_finding_section(r, level) for r in ordered[:MAX_GENERIC_SECTIONS]]
+    if len(ordered) > MAX_GENERIC_SECTIONS:
+        out.append(
+            f"... {len(ordered) - MAX_GENERIC_SECTIONS} more finding(s), ranked after these by "
+            "q; every one of them is in findings.csv."
+        )
+    return out
+
+
 def _render_generic(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
-    return _generic_sections(rows)
+    return _capped_generic(rows)
 
 
 # --------------------------------------------------------------------------- records
@@ -1992,6 +2157,1060 @@ def _render_trend(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
     return out + _generic_sections(other)
 
 
+# --------------------------------------------------------------------------- places
+
+
+def _fips(x: Any) -> str | None:
+    """A 5-digit county FIPS from whatever the evidence holds.
+
+    JSON has no fixed-width integers, so an engine that puts a FIPS through
+    int() writes 5033 for Crawford County and 40001 for Adair. Both spellings
+    resolve here; anything else is not a FIPS and comes back None rather than
+    reaching the counties table as a bad key."""
+    if x is None or isinstance(x, bool):
+        return None
+    if isinstance(x, int):
+        return f"{x:05d}" if 1000 <= x <= 99999 else None
+    s = str(x).strip()
+    if re.fullmatch(r"\d{5}", s):
+        return s
+    return "0" + s if re.fullmatch(r"\d{4}", s) else None
+
+
+def _county_label(fips: str, ctx: _Ctx, fallback: Any = None) -> str:
+    name = ctx.counties.get(fips) or (str(fallback).strip() if fallback else "")
+    return f"{_escape_cell(name)} ({fips})" if name else fips
+
+
+def _county_labels(raw: Any, ctx: _Ctx, *, counts: bool = False) -> list[str]:
+    """Named counties from a list of FIPS, a list of {fips, name} records, a
+    FIPS-keyed dict, or a single one of any of those. A plain string that is
+    not a FIPS is taken as a name already written out. `counts` appends the
+    per-county number the engine attached, which is how a reader sees that a
+    cluster is one county with thirty reports rather than six with five."""
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        items: list[Any] = (
+            [raw]
+            if any(k in raw for k in ("fips", "county_fips", "county"))
+            else [{"fips": k, "name": v} for k, v in raw.items()]
+        )
+    elif isinstance(raw, list | tuple):
+        items = list(raw)
+    else:
+        items = [raw]
+    out: list[str] = []
+    for x in items[: MAX_TABLE_ROWS * 4]:
+        n = None
+        if isinstance(x, dict):
+            f = _fips(_pick(x, "fips", "county_fips", "county", "id"))
+            name = _pick(x, "name", "county_name", "label")
+            n = _int(_pick(x, "n", "count", "observed", "n_events"))
+        else:
+            f, name = _fips(x), None
+        if f is not None:
+            text = _county_label(f, ctx, name)
+        elif isinstance(x, str) and x.strip():
+            text = _escape_cell(x)
+        else:
+            continue
+        out.append(f"{text}: {n}" if counts and n is not None else text)
+    return list(dict.fromkeys(out))
+
+
+def _county_fips_in(rows: list[dict[str, Any]]) -> list[str]:
+    """Every county FIPS the ledger's evidence mentions, for load_county_names.
+
+    Deliberately shallow and key-driven rather than a walk of every value: a
+    five-digit number in some engine's unrelated field is not a county, and a
+    recursive scan of thousands of sweep rows to find out would cost more than
+    the join it feeds."""
+    keys = (
+        "counties",
+        "county_fips",
+        "county_list",
+        "covered_counties",
+        "centre_county",
+        "center_county",
+        "centre_fips",
+        "center_fips",
+    )
+    out: list[str] = []
+    for r in rows:
+        ev = _ev(r)
+        buckets = [ev]
+        clusters = ev.get("clusters")
+        if isinstance(clusters, list):
+            buckets += [c for c in clusters if isinstance(c, dict)]
+        for d in buckets:
+            for k in keys:
+                v = d.get(k)
+                if v is None:
+                    continue
+                if isinstance(v, dict):
+                    v = list(v.keys())
+                items = v if isinstance(v, list | tuple) else [v]
+                for x in items:
+                    f = _fips(
+                        _pick(x, "fips", "county_fips", "county", "id")
+                        if isinstance(x, dict)
+                        else x
+                    )
+                    if f:
+                        out.append(f)
+    return list(dict.fromkeys(out))
+
+
+# --------------------------------------------------------------------------- scan
+
+
+def _coords_text(ev: dict[str, Any]) -> str:
+    """The cluster centre as coordinates: the last resort, never the first."""
+    c = _pick(ev, "centre", "center", "centroid", "origin")
+    lat = lon = None
+    if isinstance(c, dict):
+        lat, lon = _num(_pick(c, "lat", "latitude", "y")), _num(_pick(c, "lon", "lng", "x"))
+    elif isinstance(c, list | tuple) and len(c) >= 2:
+        lat, lon = _num(c[0]), _num(c[1])
+    if lat is None:
+        lat = _num(_pick(ev, "centre_lat", "center_lat", "lat"))
+    if lon is None:
+        lon = _num(_pick(ev, "centre_lon", "center_lon", "lon"))
+    return "" if lat is None or lon is None else f"{lat:.2f}, {lon:.2f}"
+
+
+def _cluster_place(ev: dict[str, Any], ctx: _Ctx, counties: list[str]) -> str:
+    """Where the cluster is, in words. A centroid tells a reader nothing they
+    can check, so the county at the centre comes first, then the county roster,
+    and the coordinates only when nothing else was written down."""
+    f = _fips(_pick(ev, "centre_county", "center_county", "centre_fips", "center_fips"))
+    if f is not None:
+        return _county_label(f, ctx, _pick(ev, "centre_name", "center_name", "county_name"))
+    # centre_label is what scan.py writes: the nearest county centroid's name,
+    # resolved when the cluster was found rather than here.
+    name = _pick(ev, "centre_label", "center_label", "centre_name", "center_name", "place", "near")
+    if name:
+        return _escape_cell(str(name))
+    if counties:
+        return counties[0] + (f" +{len(counties) - 1}" if len(counties) > 1 else "")
+    return _coords_text(ev)
+
+
+def _radius_text(ev: dict[str, Any]) -> str:
+    """Kilometres, with a decimal below ten.
+
+    A radius of exactly zero is the smallest thing the grid can resolve, not a
+    missing value and not a point: the strongest cluster in the real Van Buren
+    run is one 0.1 degree cell, and both '0' and '0.1' in a Radius column read
+    as a renderer that lost a number. So a zero says which cell size it means,
+    the way the engine's own title does."""
+    km = _num(_pick(ev, "radius_km", "radius", "r_km"))
+    if km is None:
+        mi = _num(_pick(ev, "radius_mi", "radius_miles"))
+        km = None if mi is None else mi * 1.609344
+    if km is None:
+        return ""
+    if km <= 0:
+        deg = _num(_pick(ev, "grid_deg", "cell_deg", "grid"))
+        return f"1 cell ({deg:g} deg)" if deg else "1 cell"
+    return f"{km:.0f}" if km >= 10 else f"{km:.1f}"
+
+
+def _stratum_text(ev: dict[str, Any]) -> str:
+    """The least-biased subset the cluster was counted in: 'EF1+', 'hail with
+    a measured magnitude', 'all reports'. Storm reports track observers, so a
+    cluster without its stratum is not readable evidence."""
+    v = _pick(ev, "stratum", "subset", "strata", "restriction", "filter", "stratum_label")
+    if isinstance(v, dict):
+        v = _pick(v, "label", "name", "rule")
+    return "" if v is None else _escape_cell(str(v))
+
+
+def _cluster_counts(ev: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
+    obs = _num(_pick(ev, "observed", "n_observed", "obs", "count", "n"))
+    exp = _num(_pick(ev, "expected", "n_expected", "exp", "baseline_expected"))
+    rr = _num(_pick(ev, "relative_risk", "rr", "risk_ratio", "ratio", "lift"))
+    if rr is None and obs is not None and exp:
+        rr = obs / exp
+    return obs, exp, rr
+
+
+def _is_cluster(ev: dict[str, Any]) -> bool:
+    """A row that describes one cluster, as opposed to a scan-wide note."""
+    if not ev:
+        return False
+    obs, exp, rr = _cluster_counts(ev)
+    return (obs is not None and exp is not None) or rr is not None
+
+
+def _scan_clusters(rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """(row, cluster evidence) pairs. An engine may write one finding per
+    cluster or one finding carrying a list of them; both arrive here."""
+    out: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for r in rows:
+        ev = _ev(r)
+        nested = ev.get("clusters")
+        if isinstance(nested, list) and any(isinstance(c, dict) for c in nested):
+            for c in nested:
+                if isinstance(c, dict):
+                    out.append((r, {**{k: v for k, v in ev.items() if k != "clusters"}, **c}))
+        elif _is_cluster(ev):
+            out.append((r, ev))
+    return out
+
+
+def _cluster_sort_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple:
+    r, ev = pair
+    rr = _cluster_counts(ev)[2]
+    return (*_q_key(r), -(rr or 0.0), str(r.get("title") or ""))
+
+
+SCAN_LEGEND = (
+    "Expected is not events per unit area: an area with more roads and more people reports more "
+    "of everything, so the baseline is this place's own share of ALL reports in the same period, "
+    "or a stratum chosen to be reportable at a constant rate (a tornado rated F1/EF1 and up, hail "
+    "with a measured size). Relative risk is observed over expected on that baseline. A cluster "
+    "is named by the counties it covers, and the counties are the claim -- the radius is how the "
+    "search was cut, not a boundary anybody drew."
+)
+
+
+def _scan_cluster_table(pairs: list[tuple[dict[str, Any], dict[str, Any]]], ctx: _Ctx) -> str:
+    header = [
+        "Type",
+        "Stratum",
+        "Centre",
+        "Radius km",
+        "Years",
+        "Observed",
+        "Expected",
+        "RR",
+        "q",
+        "Holdout",
+    ]
+    body = []
+    for r, ev in pairs[:MAX_CLUSTER_ROWS]:
+        obs, exp, rr = _cluster_counts(ev)
+        counties = _county_labels(
+            _pick(ev, "counties", "county_fips", "county_list", "covered_counties"), ctx
+        )
+        body.append(
+            [
+                _cluster_type(r, ev),
+                _stratum_text(ev),
+                _cluster_place(ev, ctx, counties),
+                _radius_text(ev),
+                _window(r, ev),
+                "" if obs is None else f"{obs:g}",
+                "" if exp is None else f"{exp:.1f}",
+                "" if rr is None else f"{rr:.2f}",
+                fmt_q(r.get("q_value")),
+                r.get("holdout") or "",
+            ]
+        )
+    out = _md_table(header, body)
+    if len(pairs) > MAX_CLUSTER_ROWS:
+        out += f"\n\n... {len(pairs) - MAX_CLUSTER_ROWS} more cluster(s), in findings.csv"
+    return out + "\n\n" + SCAN_LEGEND
+
+
+def _cluster_type(r: dict[str, Any], ev: dict[str, Any]) -> str:
+    """The event type a cluster is made of. `parent_type` is scan.py's: a
+    stratum's parent, so 'Tornado (F1/EF1+)' still reads as Tornado in the
+    Type column and keeps the restriction in the Stratum column beside it."""
+    v = _pick(ev, "event_type", "type", "parent_type", "element")
+    return _escape_cell(str(v)) if v is not None else _title(r)
+
+
+def _flags_text(ev: dict[str, Any]) -> str:
+    """The engine's own reasons to distrust its cluster. Never suppressed: a
+    scan that flags its finding as possible bookkeeping has done the reader's
+    hardest work, and burying it in the CSV would waste it."""
+    raw = _pick(ev, "reporting_flags", "flags", "warnings")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return ""
+    return "; ".join(_escape_cell(str(x)) for x in raw if str(x).strip())
+
+
+def _split_off_flags(detail: Any, flags: str) -> tuple[str, str]:
+    """(detail without the engine's reporting sentence, that sentence).
+
+    An engine is free to write its flags into the detail paragraph as well as
+    into the evidence, and scan.py does. Printing both is a restatement;
+    printing only the detail's copy means the caveat is whatever survives the
+    truncation. Removing it from the paragraph is the only arrangement where
+    the reader always gets the whole warning exactly once.
+    """
+    text = " ".join(str(detail or "").split())
+    if not flags:
+        return text, ""
+    # _escape_cell caps each flag at MAX_STR, so a long one is a prefix of
+    # what the detail holds; match on the part that is certainly verbatim.
+    stem = flags.split("...")[0]
+    if stem and stem in text:
+        text = text.replace(stem, "")
+        text = re.sub(r"(?:\breporting checks:)?[\s;.]*$", "", text, flags=re.I).rstrip()
+    return text, flags
+
+
+def _scan_significant_notes(pairs: list[tuple[dict[str, Any], dict[str, Any]]], ctx: _Ctx) -> str:
+    """One block per significant cluster: the counties it covers, whatever the
+    engine flagged about it, and its own detail paragraph.
+
+    Only the significant ones. The county roster is what a reviewer walks
+    county by county, and printing it for every window the sweep looked at
+    would bury the handful that mean anything; the rest are one table row each
+    above, and every one of them is in findings.csv."""
+    lines: list[str] = []
+    for r, ev in pairs:
+        if not _significant(r):
+            continue
+        q = _num(r.get("q_value"))
+        counties = _county_labels(
+            _pick(ev, "counties", "county_fips", "county_list", "covered_counties"),
+            ctx,
+            counts=True,
+        )
+        where = "; ".join(counties[:MAX_TABLE_ROWS])
+        if len(counties) > MAX_TABLE_ROWS:
+            where += f"; +{len(counties) - MAX_TABLE_ROWS} more"
+        place = _cluster_place(ev, ctx, [])
+        head = f"{_title(r)}"
+        if place and place not in head:
+            head += f" -- {place}"
+        lines.append(f"- **{head}** (q {fmt_q(q)})")
+        if where:
+            lines.append(f"  - Counties: {where}")
+        else:
+            # A deficit cluster can hold no reports of its type at all, so the
+            # engine has no county breakdown to give: say that, rather than
+            # 'none recorded', which reads as a renderer that lost them.
+            obs = _cluster_counts(ev)[0]
+            why = (
+                "no reports of this type inside the circle"
+                if obs is not None and obs == 0
+                else "no county breakdown recorded"
+            )
+            lines.append(f"  - Counties: {why}; centred on {place or 'an unnamed point'}")
+        detail, flags = _split_off_flags(r.get("detail"), _flags_text(ev))
+        # Never suppressed and never truncated. scan.py appends its own
+        # reporting-check sentence to the end of the detail paragraph, which
+        # put the single most important caveat on a cluster in the last place
+        # the 1,200-character cut reaches: on the real Van Buren ledger the
+        # strongest cluster's anemometer warning printed as "...where
+        # something was measuring: thi". So the sentence comes out of the
+        # paragraph and gets a bullet of its own, above the detail.
+        if flags:
+            lines.append(f"  - Reporting checks: {flags}")
+        if detail:
+            lines.append(f"  - {truncate(detail, 1200)}")
+    if not lines:
+        return ""
+    return "\n".join(["**The significant clusters**", "", *lines])
+
+
+def _render_scan(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
+    pairs = _scan_clusters(rows)
+    keyed = {id(r) for r, _ in pairs}
+    other = [r for r in rows if id(r) not in keyed]
+    pairs.sort(key=_cluster_sort_key)
+    out = []
+    if pairs:
+        n_sig = sum(1 for r, _ in pairs if _significant(r))
+        out.append(f"{_plural(len(pairs), 'cluster')} reported, {n_sig} at q <= {SIGNIFICANT_Q:g}.")
+        out += ["### Clusters", _scan_cluster_table(pairs, ctx)]
+        notes = _scan_significant_notes(pairs, ctx)
+        if notes:
+            out.append(notes)
+    return out + _generic_sections(other)
+
+
+# --------------------------------------------------------------------------- motifs
+
+
+def _as_date(x: Any) -> date | None:
+    if isinstance(x, datetime):
+        return x.date()
+    if isinstance(x, date):
+        return x
+    m = re.match(r"\s*(\d{4})-(\d{2})-(\d{2})", str(x or ""))
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _span_text(d: Any) -> str:
+    """One dated window as 'begin to end', or the single date it carries."""
+    if not isinstance(d, dict):
+        return fmt_date(_as_date(d)) or fmt_value(d)
+    b = _pick(d, "begin_date", "start_date", "start", "date", "from")
+    e = _pick(d, "end_date", "stop_date", "end", "to")
+    bt, et = fmt_date(_as_date(b) or b), fmt_date(_as_date(e) or e)
+    if bt and et and bt != et:
+        return f"{bt} to {et}"
+    return bt or et
+
+
+def _item_date(d: Any) -> date | None:
+    if not isinstance(d, dict):
+        return _as_date(d)
+    return _as_date(_pick(d, "begin_date", "start_date", "start", "date", "from"))
+
+
+def _motif_items(ev: dict[str, Any], *keys: str) -> list[dict[str, Any]]:
+    """The discords or motifs a finding carries, as a flat list of dicts.
+
+    Accepts a list, an element-keyed dict of lists, or a finding that IS one
+    item (an engine that writes one finding per discord)."""
+    raw = _pick(ev, *keys)
+    out: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        out = [x if isinstance(x, dict) else {"date": x} for x in raw]
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, list):
+                out += [{"element": k, **x} for x in v if isinstance(x, dict)]
+            elif isinstance(v, dict):
+                out.append({"element": k, **v})
+    return out[: MAX_MOTIF_ROWS * 4]
+
+
+def _motif_pair(d: dict[str, Any]) -> tuple[Any, Any]:
+    """The two halves of a motif, whichever way the engine spelled them.
+
+    first_begin/second_begin are checked before 'first'/'second': motifs.py
+    uses both, and its 'first' is the window's values (mean, min, max), not
+    its dates, so a plain _pick on the shorter name reads the wrong thing."""
+    if d.get("first_begin") is not None or d.get("second_begin") is not None:
+        return (
+            {"begin_date": d.get("first_begin"), "end_date": d.get("first_end")},
+            {"begin_date": d.get("second_begin"), "end_date": d.get("second_end")},
+        )
+    a = _pick(d, "a", "left", "occurrence_a", "first")
+    b = _pick(d, "b", "right", "occurrence_b", "second")
+    if not isinstance(a, dict | str) or not isinstance(b, dict | str):
+        a = _pick(d, "date_a", "begin_a", "start_a", "date")
+        b = _pick(d, "date_b", "begin_b", "start_b", "match_date", "neighbour_date")
+    if a is None and b is None:
+        pair = _pick(d, "dates", "pair", "occurrences")
+        if isinstance(pair, list | tuple) and len(pair) >= 2:
+            a, b = pair[0], pair[1]
+    return a, b
+
+
+def _years_apart(d: dict[str, Any], a: Any, b: Any) -> str:
+    given = _num(_pick(d, "gap_years", "years_apart", "apart_years"))
+    if given is not None:
+        return f"{given:.1f}"
+    da, db = _item_date(a), _item_date(b)
+    if da is None or db is None:
+        return ""
+    return f"{abs((db - da).days) / 365.25:.1f}"
+
+
+def _motif_best(ev: dict[str, Any]) -> dict[str, Any] | None:
+    """motifs.py writes one finding per (station, element, kind): the window it
+    settled on lives in `best_slot` and the shape itself is that slot's first
+    `top` entry. Flattened into one dict, it reads like any other item."""
+    slot = ev.get("best_slot")
+    if not isinstance(slot, dict):
+        return None
+    top = slot.get("top")
+    item = top[0] if isinstance(top, list) and top and isinstance(top[0], dict) else {}
+    merged = {k: v for k, v in slot.items() if k != "top"}
+    merged.update(item)
+    return merged
+
+
+def _break_years(sid: str, ctx: _Ctx) -> list[int]:
+    """Suspected step years at one station, whatever element they were found in.
+
+    Not filtered to the element of the shape being marked, and deliberately:
+    the homogeneity screen only tests TMAX and TMIN (differences between
+    stations are too noisy for precipitation), so an element filter would mean
+    no snow or rain shape could ever be marked -- and a station that moved in
+    1994 moved its snow gauge too. trend.py flags a step against any break at
+    the station for the same reason. Drifts are excluded; only a step is sharp
+    enough to fake a shape."""
+    out = []
+    for b in ctx.breaks.get(sid, []):
+        if str(b.get("kind") or "step") != "step":
+            continue
+        y = _int(_pick(b, "break_year", "year"))
+        if y is not None:
+            out.append(y)
+    return sorted(set(out))
+
+
+def _near_break(when: Any, sid: str, ctx: _Ctx) -> bool:
+    d = _item_date(when)
+    if d is None:
+        return False
+    return any(abs(d.year - y) <= 1 for y in _break_years(sid, ctx))
+
+
+def _motif_break_line(sid: str, ctx: _Ctx) -> str:
+    by_el: dict[str, list[str]] = {}
+    for b in ctx.breaks.get(sid, []):
+        by_el.setdefault(str(b.get("element") or ""), []).append(_break_text(b))
+    if not by_el:
+        return ""
+    parts = [
+        f"{el} " + ", ".join(t for t in texts if t)
+        for el, texts in sorted(by_el.items(), key=lambda kv: _element_rank(kv[0]))
+    ]
+    return "Suspected station breaks: " + "; ".join(parts) + "."
+
+
+def _motif_series_text(r: dict[str, Any], ev: dict[str, Any], d: dict[str, Any]) -> tuple[str, str]:
+    element = str(_pick(d, "element", default=_pick(ev, "element", "series", default="")) or "")
+    keys = ("effective_window_days", "window_days", "window", "m", "subsequence_days")
+    win = _pick(d, *keys)
+    if win is None:
+        win = _pick(ev, *keys)
+    return element, ("" if win is None else f"{fmt_value(win)}d" if _num(win) else fmt_value(win))
+
+
+def _motif_distance(d: dict[str, Any]) -> str:
+    """How far apart the two windows are, or the discord from its neighbour.
+    motifs.py calls it `u` (a z-normalised Euclidean distance); other spellings
+    are read too, and the correlation rides beside it when it is there."""
+    dist = _num(_pick(d, "distance", "dist", "u", "profile", "mp"))
+    if dist is None:
+        return ""
+    corr = _num(d.get("corr"))
+    return f"{dist:.3g}" if corr is None else f"{dist:.3g} (r {corr:.2f})"
+
+
+def _motif_sort(
+    items: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]],
+) -> list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]]:
+    """Most significant first, then by element. The block is capped, so the
+    order decides which shapes a reader sees at all."""
+    return sorted(items, key=lambda t: (*_q_key(t[0]), _element_rank(_motif_series_text(*t)[0])))
+
+
+def _discord_table(
+    items: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], sid: str, ctx: _Ctx
+) -> str:
+    header = ["Element", "Window", "When", "Distance", "Effect", "q", "Note"]
+    body = []
+    for r, ev, d in _motif_sort(items)[:MAX_MOTIF_ROWS]:
+        element, win = _motif_series_text(r, ev, d)
+        when = _span_text(d)
+        if _near_break(d, sid, ctx):
+            when += BREAK_MARK
+        note = str(_pick(d, "note", "why", "label", default="") or "")
+        if not note and r.get("holdout") not in (None, "", "n/a"):
+            note = str(r["holdout"])
+        body.append(
+            [
+                element,
+                win,
+                when,
+                _motif_distance(d),
+                fmt_effect(_pick(r, "effect_size") or _pick(d, "effect_gumbel_scales", "z")),
+                fmt_q(r.get("q_value")),
+                _escape_cell(note),
+            ]
+        )
+    out = _md_table(header, body)
+    if len(items) > MAX_MOTIF_ROWS:
+        out += f"\n\n... {len(items) - MAX_MOTIF_ROWS} more, in findings.csv"
+    return out
+
+
+def _motif_table(
+    items: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]], sid: str, ctx: _Ctx
+) -> str:
+    header = ["Element", "Window", "First", "Second", "Years apart", "Distance", "q"]
+    body = []
+    for r, ev, d in _motif_sort(items)[:MAX_MOTIF_ROWS]:
+        element, win = _motif_series_text(r, ev, d)
+        a, b = _motif_pair(d)
+        at, bt = _span_text(a), _span_text(b)
+        if _near_break(a, sid, ctx):
+            at += BREAK_MARK
+        if _near_break(b, sid, ctx):
+            bt += BREAK_MARK
+        apart, dist = _years_apart(d, a, b), _motif_distance(d)
+        body.append([element, win, at, bt, apart, dist, fmt_q(r.get("q_value"))])
+    out = _md_table(header, body)
+    if len(items) > MAX_MOTIF_ROWS:
+        out += f"\n\n... {len(items) - MAX_MOTIF_ROWS} more, in findings.csv"
+    return out
+
+
+MOTIF_LEGEND = (
+    f"{BREAK_MARK} dated within a year of a suspected station break: a shape that repeats at the "
+    "year a station moved or changed instrument is the station, not the weather."
+)
+
+
+def _motifs_station_block(sid: str, bucket: dict[str, list[Any]], ctx: _Ctx) -> str:
+    rows = bucket["rows"]
+    name = next((n for n in (_name(r) for r in rows) if n), "")
+    parts = [f"### {sid} {name}".rstrip()]
+    tagged = [r for r in rows if r.get("holdout") == "station-break"]
+    head = _motif_break_line(sid, ctx)
+    if tagged and head:
+        head += f" {_plural(len(tagged), 'finding')} here tagged station-break."
+    elif tagged:
+        head = f"{_plural(len(tagged), 'finding')} here tagged station-break."
+    if head:
+        parts.append(head)
+    tables = []
+    if bucket["discords"]:
+        tables += [
+            "**Discords** (the least like anything else in the record)",
+            _discord_table(bucket["discords"], sid, ctx),
+        ]
+    if bucket["motifs"]:
+        tables += [
+            "**Motifs** (the closest repeat of one shape)",
+            _motif_table(bucket["motifs"], sid, ctx),
+        ]
+    parts += tables
+    # The legend only when something in the block actually wears the mark: a
+    # station with no suspected break should not be told what the mark means.
+    if any(BREAK_MARK in t for t in tables):
+        parts.append(MOTIF_LEGEND)
+    # A motifs engine may write one finding per (element, window) whether or
+    # not it found anything, so the fallback is capped: a station with sixty
+    # empty windows must not get sixty headings.
+    rest = bucket["other"]
+    parts.extend(_generic_sections(rest[:MAX_MOTIF_ROWS], level=4))
+    if len(rest) > MAX_MOTIF_ROWS:
+        parts.append(
+            f"... {len(rest) - MAX_MOTIF_ROWS} more finding(s) for this station carry neither "
+            "a discord nor a motif; they are in findings.csv."
+        )
+    return "\n\n".join(p for p in parts if p)
+
+
+def _render_motifs(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
+    by_station: dict[str, dict[str, list[Any]]] = {}
+    other = []
+    for r in rows:
+        ev = _ev(r)
+        if _is_regional(r, ctx.label):
+            other.append(r)
+            continue
+        sid = str(r.get("subject") or "")
+        bucket = by_station.setdefault(sid, {"rows": [], "discords": [], "motifs": [], "other": []})
+        bucket["rows"].append(r)
+        discords = _motif_items(ev, "discords", "discord", "anomalies")
+        motifs = _motif_items(ev, "motifs", "motif", "pairs", "repeats")
+        # motifs.py's own shape: one finding per (station, element, kind),
+        # with the window it settled on and the shape it found in `best_slot`.
+        best = _motif_best(ev)
+        if best is not None:
+            if str(ev.get("kind") or "").startswith("motif"):
+                motifs.append(best)
+            else:
+                discords.append(best)
+        bucket["discords"] += [(r, ev, d) for d in discords]
+        bucket["motifs"] += [(r, ev, d) for d in motifs]
+        if not discords and not motifs:
+            bucket["other"].append(r)
+    out = [_motifs_station_block(sid, by_station[sid], ctx) for sid in sorted(by_station)]
+    return out + _generic_sections(other)
+
+
+# --------------------------------------------------------------------------- sweep
+
+
+def _sweep_label(r: dict[str, Any], ev: dict[str, Any]) -> str:
+    return str(_pick(ev, "label", "series", "quantity", "variable", default="") or "") or _title(r)
+
+
+def _sweep_window(ev: dict[str, Any]) -> str:
+    w = _pick(ev, "window", "window_days", "window_label", "scale", "k_days")
+    if w is None:
+        return ""
+    if isinstance(w, list | tuple) and len(w) >= 2:
+        return f"{fmt_value(w[0])}-{fmt_value(w[1])}"
+    n = _num(w)
+    return f"{n:g}d" if n is not None else _escape_cell(str(w))
+
+
+def _sweep_interest(r: dict[str, Any], ev: dict[str, Any]) -> float | None:
+    v = _num(_pick(ev, "interest", "interest_score", "score", "surprise"))
+    if v is not None:
+        return v
+    # No score of its own: rank by how small the q is, which is the only
+    # ordering the engine has already committed to.
+    q = _num(r.get("q_value"))
+    return None if q is None else -math.log10(max(q, 1e-12))
+
+
+def _is_series_row(ev: dict[str, Any]) -> bool:
+    return any(
+        ev.get(k) is not None
+        for k in ("element", "series", "label", "window", "window_days", "interest")
+    )
+
+
+def _sweep_census(ev: dict[str, Any]) -> dict[str, dict[str, int]] | None:
+    """element -> window -> series tested, from whatever the engine wrote.
+
+    Accepts a nested dict, a flat element -> count dict, or a list of records
+    with element/window/n. Returns None when the finding carries no census, so
+    the renderer knows to count the rows it has instead."""
+    raw = _pick(ev, "census", "series_tested", "tested_series", "search_size", "n_series")
+    if raw is None:
+        return None
+    out: dict[str, dict[str, int]] = {}
+    if isinstance(raw, dict):
+        for el, v in raw.items():
+            if isinstance(v, dict):
+                inner = {str(w): _int(n) or 0 for w, n in v.items() if _int(n) is not None}
+                if inner:
+                    out[str(el)] = inner
+            elif _int(v) is not None:
+                out.setdefault(str(el), {})["all"] = _int(v) or 0
+    elif isinstance(raw, list):
+        for x in raw:
+            if not isinstance(x, dict):
+                continue
+            el = str(_pick(x, "element", "series", default="") or "")
+            w = _sweep_window(x) or "all"
+            n = _int(_pick(x, "n", "n_series", "count", "series"))
+            if el and n is not None:
+                out.setdefault(el, {})[w] = out.setdefault(el, {}).get(w, 0) + n
+    return out or None
+
+
+def _window_sort_key(w: Any) -> tuple[int, float, str]:
+    """Calendar order for a census column, not alphabetical order.
+
+    A sweep's windows are a mix of day counts ('30d'), 'annual', season codes
+    and month names, and sorting those as text puts April first and hides
+    annual behind December."""
+    s = str(w).strip().lower()
+    digits = re.sub(r"[^0-9.]", "", s)
+    if digits:
+        n = _num(digits)
+        if n is not None:
+            return (0, n, s)
+    if "annual" in s or s in ("all", "year", "yearly"):
+        return (1, 0.0, s)
+    for i, season in enumerate(SEASONS):
+        if season.lower() in s:
+            return (2, float(i), s)
+    for token in re.findall(r"[a-z]+", s):
+        if token in _MONTH_INDEX:
+            return (3, float(_MONTH_INDEX[token]), s)
+    return (4, 0.0, s)
+
+
+def _census_table(census: dict[str, dict[str, int]]) -> str:
+    """Series tested, windows down and elements across.
+
+    Windows are the long axis -- a sweep may try every calendar month, every
+    season and several day counts, while the elements are the handful the
+    store holds -- so they are the rows. Past MAX_CENSUS_WINDOWS the rest
+    collapse into one row, and the totals still add up."""
+    elements = sorted(census, key=_element_rank)
+    windows: list[str] = []
+    for by_window in census.values():
+        for w in by_window:
+            if w not in windows:
+                windows.append(w)
+    windows.sort(key=_window_sort_key)
+    shown, folded = windows[:MAX_CENSUS_WINDOWS], windows[MAX_CENSUS_WINDOWS:]
+
+    def row(label: str, ws: list[str]) -> list[Any]:
+        cells = [sum(census[el].get(w, 0) for w in ws) for el in elements]
+        return [label, *cells, sum(cells)]
+
+    body = [row(w, [w]) for w in shown]
+    if folded:
+        body.append(row(f"{len(folded)} more windows", folded))
+    body.append(row("all", windows))
+    return _md_table(["Window", *elements, "Series"], body)
+
+
+def _effective_text(ev: dict[str, Any]) -> str:
+    """The engine's own estimate of how many independent series it really had.
+
+    sweep.py writes a dict (`effective_tests`) with two estimates, Li and Ji
+    and the participation ratio; a simpler engine writes a bare number. Both
+    come out as text for one sentence."""
+    v = _pick(
+        ev,
+        "effective_series",
+        "n_effective",
+        "effective_independent_series",
+        "n_eff",
+        "effective_tests",
+    )
+    if isinstance(v, dict):
+        n = _int(_pick(v, "m_eff_li_ji", "m_eff", "n_effective", "effective"))
+        pr = _int(v.get("m_eff_participation_ratio"))
+        if n is None:
+            return "" if pr is None else str(pr)
+        return f"{n} (or {pr} by the participation ratio)" if pr is not None else str(n)
+    n = _int(v)
+    return "" if n is None else str(n)
+
+
+def _effective_note(ev: dict[str, Any]) -> str:
+    """Why the engine could not estimate one, when it says so. sweep.py writes
+    a note instead of a number when it has too few series to correlate."""
+    v = _pick(ev, "effective_tests", "effective_series")
+    if not isinstance(v, dict):
+        return ""
+    note = v.get("note")
+    return _escape_cell(str(note)) if note else ""
+
+
+def _sweep_totals(ev: dict[str, Any]) -> str:
+    """The engine's own count of what it enumerated and what it tested.
+
+    A census counted from the ledger says how many series arrived; this says
+    how many were generated, which is the number the reader needs to see that
+    the search was mechanical and not curated."""
+    tested = _int(_pick(ev, "tested", "n_tested"))
+    enumerated = _int(_pick(ev, "enumerated", "n_enumerated"))
+    if tested is None and enumerated is None:
+        return ""
+    parts = []
+    if tested is not None and enumerated is not None:
+        parts.append(f"{tested:,} of {enumerated:,} enumerated series were tested")
+    else:
+        n = tested if tested is not None else enumerated
+        parts.append(f"{n:,} series")
+    collapsed = _int(_pick(ev, "collapsed_duplicates", "collapsed"))
+    if collapsed:
+        parts.append(f"{collapsed:,} collapsed as duplicates of another series")
+    skipped = ev.get("skipped")
+    if isinstance(skipped, dict):
+        named = ", ".join(f"{k} {_int(v) or 0:,}" for k, v in skipped.items() if _int(v))
+        if named:
+            parts.append(f"skipped: {named}")
+    return "; ".join(parts)
+
+
+def _sweep_size_block(
+    rows: list[dict[str, Any]], series: list[dict[str, Any]], census_rows: list[dict[str, Any]]
+) -> str:
+    """How wide the search was: series per element and window, what the engine
+    enumerated to get there, and the effective-independent-series count when
+    it estimated one.
+
+    Neighbouring stations see the same weather and a 30-day window overlaps a
+    90-day one, so the raw count of series is not the number of independent
+    tests. When the engine says how many it thinks there really were, that
+    number is what a reader should divide by."""
+    census: dict[str, dict[str, int]] = {}
+    effective = totals = why = ""
+    for r in census_rows:
+        ev = _ev(r)
+        got = _sweep_census(ev)
+        if got:
+            for el, by_window in got.items():
+                for w, n in by_window.items():
+                    census.setdefault(el, {})[w] = max(census.setdefault(el, {}).get(w, 0), n)
+        effective = effective or _effective_text(ev)
+        totals = totals or _sweep_totals(ev)
+        why = why or _effective_note(ev)
+    counted = False
+    if not census:
+        counted = True
+        for r in series:
+            ev = _ev(r)
+            el = str(_pick(ev, "element", "series", default="") or "?")
+            w = _sweep_window(ev) or "all"
+            census.setdefault(el, {})[w] = census.setdefault(el, {}).get(w, 0) + 1
+    if not census:
+        return ""
+    parts = ["### The size of the search", _census_table(census)]
+    if counted:
+        parts.append(
+            "Counted from the series that reached the ledger, because the engine published no "
+            "census of its own; the search was at least this wide."
+        )
+    tail = []
+    if totals:
+        tail.append(totals)
+    n_tests = max((_int(r.get("n_tests")) or 0 for r in rows), default=0)
+    if n_tests:
+        tail.append(f"{n_tests:,} tests entered the FDR step")
+    if effective:
+        tail.append(f"the engine puts the effective number of independent series at {effective}")
+    elif why:
+        tail.append(f"the engine could not estimate an effective series count ({why})")
+    else:
+        tail.append(
+            "the engine reported no effective-independent-series figure, so neighbouring "
+            "stations and overlapping windows are counted here as if they were independent"
+        )
+    text = "; ".join(tail)
+    # Not .capitalize(): that would lowercase the rest of the sentence and
+    # 'FDR' with it.
+    parts.append(text[:1].upper() + text[1:] + ".")
+    for r in census_rows:
+        detail = " ".join((r.get("detail") or "").split())
+        if detail:
+            parts.append(detail)
+    return "\n\n".join(parts)
+
+
+SWEEP_LEGEND = (
+    "Every row is a composite over the stations that hold the series, not one station. Effect is "
+    "the composite slope per decade in the series' own unit; Stations agree and Windows agree are "
+    "the coherence counts (how many stations trend the composite's way, and how many refitted "
+    "start years keep its sign); Coherent is the engine's verdict on whether a direction may be "
+    "named at all. Interest is the engine's own ranking score, not a probability -- q is the only "
+    "column that says anything about chance."
+)
+
+
+def _sweep_table(rows: list[dict[str, Any]], label: str) -> str:
+    header = [
+        "Series",
+        "Element",
+        "Window",
+        "Effect",
+        "Stations agree",
+        "Windows agree",
+        "Interest",
+        "q",
+        "Coherent",
+        "Holdout",
+    ]
+    body = []
+    show_where = any(not _is_regional(r, label) for r in rows)
+    if show_where:
+        header.insert(1, "Where")
+    for r in rows:
+        ev = _ev(r)
+        interest = _sweep_interest(r, ev)
+        cells = [
+            _sweep_label(r, ev),
+            _pick(ev, "element", default=""),
+            _sweep_window(ev),
+            _trend_slope_text(r, ev),
+            _agree_text(ev),
+            _windows_text(ev),
+            "" if interest is None else f"{interest:.3g}",
+            fmt_q(r.get("q_value")),
+            _coherent_text(ev),
+            r.get("holdout") or "",
+        ]
+        if show_where:
+            cells.insert(1, _where(r, label))
+        body.append(cells)
+    return _md_table(header, body) + "\n\n" + SWEEP_LEGEND
+
+
+def _sweep_rank(r: dict[str, Any]) -> tuple:
+    interest = _sweep_interest(r, _ev(r))
+    return (-(interest if interest is not None else -1e18), *_q_key(r), str(r.get("title") or ""))
+
+
+def _sweep_shown(sig: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """(rows to print, how many were pulled back in by q).
+
+    The engine's interest score decides the order, which is the point of an
+    unled search -- but interest and q are different axes, and a cut by
+    interest alone can drop the single most significant series in the run.
+    Measured before this reserve existed: a series at q 1e-10, the smallest in
+    a 300-series sweep, vanished from this section behind 40 rows at q 1e-6
+    that scored higher on interest. So the last SWEEP_Q_RESERVE slots are held
+    for the smallest q values the interest cut would have lost, and the line
+    under the table says the cut was by interest.
+
+    The row is never lost outright either way -- the Summary is ordered by q
+    and shows each detector's twenty best -- but a section that ranks by its
+    own score should not be the one place the best evidence is missing."""
+    by_interest = sig[:MAX_SWEEP_ROWS]
+    if len(sig) <= MAX_SWEEP_ROWS:
+        return by_interest, 0
+    have = {id(r) for r in by_interest}
+    by_q = [r for r in sorted(sig, key=_q_key) if id(r) not in have][:SWEEP_Q_RESERVE]
+    if not by_q:
+        return by_interest, 0
+    kept = by_interest[: MAX_SWEEP_ROWS - len(by_q)] + by_q
+    return sorted(kept, key=_sweep_rank), len(by_q)
+
+
+def _render_sweep(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
+    """The widest engine, and the one section that must not print its input.
+
+    Every series it tested is in findings.csv. The markdown gets the
+    significant ones ranked by the engine's own interest score, the near
+    misses only when nothing cleared the bar, and a census of how many series
+    were tested per element and window so the reader can see what the q values
+    were corrected for."""
+    series, census_rows, other = [], [], []
+    for r in rows:
+        ev = _ev(r)
+        if _sweep_census(ev) is not None or _sweep_totals(ev) or _effective_text(ev):
+            # The engine's own summary row. It is rendered by the size block
+            # below; letting it fall through to the generic walk as well
+            # printed its whole census a second time as raw key-value tables.
+            census_rows.append(r)
+        elif _is_series_row(ev):
+            # Tested or not, and regional or not: sweep's subject is the area
+            # itself, because every series is a composite over the stations
+            # that hold it. A descriptive series row is still one of the
+            # thousands this engine looked at, and walking it generically
+            # would put a heading and an evidence table in the markdown for
+            # every series in the sweep -- the failure mode this section
+            # exists to avoid.
+            series.append(r)
+        else:
+            other.append(r)
+    tested = [r for r in series if _is_tested(r)]
+    sig = sorted((r for r in tested if _significant(r)), key=_sweep_rank)
+    out = []
+    quiet = len(series) - len(tested)
+    if quiet:
+        out.append(
+            f"{_plural(quiet, 'series', 'series')} carried no test and are described in "
+            "findings.csv only."
+        )
+    if sig:
+        out.append(
+            f"{_plural(len(tested), 'tested series', 'tested series')} reached the ledger, "
+            f"{len(sig)} at q <= {SIGNIFICANT_Q:g}, ranked by the engine's interest score."
+        )
+        shown, added = _sweep_shown(sig)
+        out += ["### Significant series", _sweep_table(shown, ctx.label)]
+        if len(sig) > len(shown):
+            tail = (
+                f"... {len(sig) - len(shown)} more significant series, in findings.csv. "
+                "This table is cut by interest score, not by q"
+            )
+            if added:
+                tail += (
+                    f", so the {_plural(added, 'series')} the interest ranking would have cut "
+                    f"but that carry the run's smallest q {'is' if added == 1 else 'are'} "
+                    "pulled back in"
+                )
+            out.append(tail + ".")
+    elif tested:
+        near = sorted(tested, key=_sweep_rank)[:MAX_SWEEP_ROWS]
+        out.append(
+            f"No series reached q <= {SIGNIFICANT_Q:g} out of "
+            f"{_plural(len(tested), 'tested series', 'tested series')} in the ledger. The most "
+            "interesting ones are below; none of them is a finding."
+        )
+        out += ["### Nothing significant: the nearest misses", _sweep_table(near, ctx.label)]
+    size = _sweep_size_block(rows, series, census_rows)
+    if size:
+        out.append(size)
+    return out + _generic_sections(other)
+
+
 # --------------------------------------------------------------------------- markdown
 
 
@@ -2000,6 +3219,9 @@ RENDERERS = {
     "anomaly": _render_anomaly,
     "seasonality": _render_seasonality,
     "trend": _render_trend,
+    "scan": _render_scan,
+    "motifs": _render_motifs,
+    "sweep": _render_sweep,
 }
 
 
@@ -2020,11 +3242,24 @@ def method_text(detector: str, overrides: dict[str, str] | None = None) -> str:
 
 
 def _render_detector(det: str, rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
+    """One detector's section, degrading rather than failing.
+
+    The fallback used to be silent, which is two problems. A key renamed in an
+    engine would drop that section to a generic walk and nobody would know the
+    section had ever been better; and the walk is one heading per finding, so a
+    renderer that failed on sweep's 766 rows reproduced the 4.65 MB report the
+    per-detector renderers were written to prevent. So the failure is named in
+    the document and the walk is capped like every other section."""
     renderer = RENDERERS.get(det, _render_generic)
     try:
         parts = renderer(rows, ctx)
-    except Exception:
-        parts = _generic_sections(rows)
+    except Exception as exc:  # noqa: BLE001 -- one bad row must not lose the report
+        parts = [
+            f"*The {det} renderer failed on this ledger ({type(exc).__name__}: "
+            f"{truncate(_one_line(exc), 200)}); the rows are below as raw evidence, and "
+            "every one of them is in findings.csv.*",
+            *_capped_generic(rows),
+        ]
     return [p for p in parts if p]
 
 
@@ -2035,6 +3270,7 @@ def render_markdown(
     generated: datetime | None = None,
     breaks: dict[str, list[dict[str, Any]]] | None = None,
     coverage: dict[str, dict[str, Any]] | None = None,
+    counties: dict[str, str] | None = None,
     methods: dict[str, str] | None = None,
 ) -> str:
     """The whole findings.md for one area, from ledger rows as dicts.
@@ -2043,29 +3279,43 @@ def render_markdown(
     missing keys read as None). label defaults to the rows' area column.
     breaks maps station id to station_breaks rows for the coverage lines;
     coverage is load_coverage's map, which separates a decade a station did
-    not observe from one it observed and set no record in; methods overrides
-    the METHOD text per detector (tests, mostly)."""
+    not observe from one it observed and set no record in; counties maps a
+    5-digit FIPS to its name, so a spatial cluster can be named rather than
+    printed as a centroid; methods overrides the METHOD text per detector
+    (tests, mostly)."""
     rows = _sorted_rows(list(rows))
     if label is None:
         label = next((str(r["area"]) for r in rows if r.get("area")), "findings")
-    ctx = _Ctx(label=label, breaks=dict(breaks or {}), coverage=dict(coverage or {}))
+    ctx = _Ctx(
+        label=label,
+        breaks=dict(breaks or {}),
+        coverage=dict(coverage or {}),
+        counties=dict(counties or {}),
+    )
     when = (generated or utcnow()).strftime("%Y-%m-%d %H:%M:%S UTC")
     n = len(rows)
     n_tested = sum(1 for r in rows if _is_tested(r))
-    kinds = {k: set() for k in ("station", "county", "area")}
+    kinds = {k: set() for k in ("station", "county", "area", "cluster")}
     for r in rows:
         kinds[_subject_kind(r, label)].add(str(r.get("subject") or ""))
+    # Clusters only when there are some: an area scanned before scan existed
+    # keeps the header line it had.
+    counted = (
+        f"{_plural(len(kinds['station']), 'station')}, "
+        f"{_plural(len(kinds['county']), 'county', 'counties')}"
+    )
+    if kinds["cluster"]:
+        counted += f", {_plural(len(kinds['cluster']), 'cluster')}"
     head = [
         f"# {label}",
         f"generated {when}, {_plural(n, 'finding')}, {n_tested} tested (with q), "
-        f"{n - n_tested} descriptive; {_plural(len(kinds['station']), 'station')}, "
-        f"{_plural(len(kinds['county']), 'county', 'counties')}",
+        f"{n - n_tested} descriptive; {counted}",
     ]
     if not rows:
         head.append("No findings recorded for this area. Run `wxledger scan` first.")
         return "\n\n".join([*head, _how_to_read(rows)]) + "\n"
 
-    out = [*head, _how_to_read(rows), "## Summary", _summary_table(rows, label)]
+    out = [*head, _how_to_read(rows), "## Summary", _summary_table(rows, label, ctx)]
     by_detector: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         by_detector.setdefault(str(r.get("detector") or ""), []).append(r)
@@ -2095,6 +3345,25 @@ def load_findings(con: duckdb.DuckDBPyConnection, area_label: str) -> list[dict[
     for r in rows:
         r["evidence"] = _coerce_evidence(r.get("evidence"))
     return rows
+
+
+def load_county_names(con: duckdb.DuckDBPyConnection, fips: list[str]) -> dict[str, str]:
+    """5-digit FIPS -> 'Crawford County, AR' for the counties a report names.
+
+    The spatial scan reports clusters as a centre and a radius; the reader
+    needs the counties. Missing rows are simply absent from the map and the
+    renderer falls back to the bare FIPS, which is still checkable."""
+    ids = [f for f in dict.fromkeys(str(x) for x in fips if x) if re.fullmatch(r"\d{5}", f)]
+    if not ids:
+        return {}
+    ph = ", ".join("?" for _ in ids)
+    try:
+        recs = con.execute(
+            f"SELECT county_fips, name, state FROM counties WHERE county_fips IN ({ph})", ids
+        ).fetchall()
+    except duckdb.Error:
+        return {}
+    return {str(f): (f"{n}, {s}" if s else str(n)) for f, n, s in recs}
 
 
 def load_breaks(
@@ -2241,11 +3510,18 @@ def write_report(
         stations,
         min_years_per_date=_min_years_before([r for r in rows if r.get("detector") == "records"]),
     )
+    counties = load_county_names(
+        con,
+        [str(r.get("subject") or "") for r in rows if _subject_kind(r, area.label) == "county"]
+        + _county_fips_in(rows),
+    )
     md_path = out_dir / "findings.md"
     # newline="\n": the CSV next to it comes out of DuckDB with LF, and a report
     # that is byte-identical across platforms diffs cleanly.
     md_path.write_text(
-        render_markdown(rows, label=area.label, breaks=breaks, coverage=coverage),
+        render_markdown(
+            rows, label=area.label, breaks=breaks, coverage=coverage, counties=counties
+        ),
         encoding="utf-8",
         newline="\n",
     )

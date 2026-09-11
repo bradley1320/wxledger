@@ -2,12 +2,40 @@
 
     wxledger fetch  --place "Van Buren, AR" --radius 50mi
     wxledger fetch  --county 05033 | --county "Crawford, AR" | --state AR
-    wxledger scan   <same area flags> [--detectors records,anomaly,seasonality]
+    wxledger scan   <same area flags> [--detectors all | records,scan,sweep]
     wxledger report <same area flags> [--out out]
     wxledger status
 
 Heavy modules are imported inside each command so `--help` stays instant and
 `import wxledger.cli` pulls nothing but argparse.
+
+`--detectors` defaults to every detector, the three wide engines included.
+That is a decision, not an oversight: `scan`, `motifs` and `sweep` enumerate
+their own hypotheses, and a default that left them out would mean a person had
+to know to ask for them -- which is the one thing this project is trying not to
+make anybody do. It is not free. Measured on the 39-station Van Buren area
+(2026-09-05, read-only, one engine at a time): scan 242 s, motifs 466 s
+(stumpy, after the numba JIT), sweep 50 s, against the 47 s STATE.md records
+for all four of the older detectors together -- about 13 minutes against the
+3-minute budget those four were written to. So every detector's elapsed time is
+printed, and the four cheap ones are one flag away (`--detectors
+records,anomaly,seasonality,trend`) when a run has to be quick. Making the wide
+engines opt-in instead was rejected: an engine you have to ask for only ever
+answers questions you already had, and the minutes belong to the engines to
+shorten, not to this file to hide.
+
+A detector that cannot run is one line on stderr and a continue, never a
+traceback and never a reason to lose the detectors that can: `motifs` needs the
+`motifs` extra (stumpy), and an engine still being written has no module at
+all. Both are skips; the scan fails only when nothing at all could run.
+
+A detector that CRASHES is different, and is not silenced: its traceback goes
+to stderr, the scan carries on with the detectors behind it, and the command
+exits 1. Before that, one exception anywhere in one engine ended the whole
+scan -- including a duplicate finding_id from write_findings, which sweep can
+reach because it keys hundreds of series on one subject -- and the detectors
+queued behind it were simply never run. A wide unled engine meets rows nobody
+chose, so this is the ordinary case, not the exotic one.
 
 Findings are keyed on the RESOLVED area label (sel.area.label), never on the
 parsed one: `--county 05033` and `--county "Crawford, AR"` both resolve to
@@ -37,7 +65,15 @@ import argparse
 import sys
 
 PROG = "wxledger"
-DETECTORS = ("records", "anomaly", "seasonality", "trend")
+# Run order, and the order `--detectors all` expands to. The four question-led
+# detectors first, then the three engines that generate their own questions;
+# an engine that dies mid-development therefore costs the reader nothing that
+# already worked.
+DETECTORS = ("records", "anomaly", "seasonality", "trend", "scan", "motifs", "sweep")
+ALL = "all"
+# Detector -> the pyproject extra it needs. Named so the skip line can tell a
+# person what to install instead of just what failed.
+DETECTOR_EXTRA = {"motifs": "motifs"}
 NCEI_HOST = "ncei.noaa.gov"
 
 # DuckDB takes one writer at a time and no reader beside it. Its refusal is an
@@ -72,7 +108,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("scan", help="run detectors over an area, write candidates to the ledger")
     _add_area_flags(p)
-    p.add_argument("--detectors", default=",".join(DETECTORS), help=f"from {', '.join(DETECTORS)}")
+    p.add_argument(
+        "--detectors",
+        default=ALL,
+        help=(
+            f"comma list from {', '.join(DETECTORS)}, or '{ALL}' (the default, every one of "
+            "them). scan, motifs and sweep are wide unled searches: they take minutes rather "
+            "than seconds, and they are in the default anyway because an engine you have to "
+            "ask for is an engine that only answers questions you already had. Drop them by "
+            "name (--detectors records,anomaly,seasonality,trend) when a run has to be quick; "
+            "each detector's elapsed time is printed either way. motifs needs the 'motifs' "
+            "extra (uv sync --extra motifs); without it that one detector says so in one line "
+            "and the rest of the scan runs"
+        ),
+    )
     p.add_argument(
         "--overwrite",
         action="store_true",
@@ -168,8 +217,75 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 # Per-detector keyword for the station-years floor. records counts records per
 # calendar date and anomaly pools climatology per day of year; both accept the
 # same floor the area resolver used to pick stations, so a station that
-# qualified for fetch is not silently skipped at scan.
-_MIN_YEARS_KWARG = {"records": "min_years_per_date", "anomaly": "min_years", "trend": "min_years"}
+# qualified for fetch is not silently skipped at scan. motifs and sweep are
+# station-series engines and take the same floor under its plain name; `scan`
+# is spatial -- its unit is a county-year of storm reports, not a station
+# record -- so --min-years says nothing about it and none is routed.
+_MIN_YEARS_KWARG = {
+    "records": "min_years_per_date",
+    "anomaly": "min_years",
+    "trend": "min_years",
+    "motifs": "min_years",
+    "sweep": "min_years",
+}
+
+
+def _wanted_detectors(text: str) -> tuple[list[str], list[str]]:
+    """(detectors to run, unknown names). 'all' expands to DETECTORS, and a
+    list is de-duplicated while keeping the order the user typed."""
+    names = [d.strip() for d in text.split(",") if d.strip()]
+    out: list[str] = []
+    for name in names:
+        for d in DETECTORS if name == ALL else [name]:
+            if d not in out:
+                out.append(d)
+    return out, sorted(set(out) - set(DETECTORS))
+
+
+def _accepted_kwargs(fn, kwargs: dict[str, object]) -> dict[str, object]:
+    """Only the keywords this run() actually names.
+
+    The contract is run(con, sel, **kwargs), but a detector is free to declare
+    its parameters explicitly and every one in this tree does -- scan's are
+    n_sim, max_frac, seed, min_events, baseline and there is no min_years
+    among them. Passing --min-years to an engine that never asked for it is a
+    TypeError that would take down the whole scan, so the signature decides; a
+    run() that really does take **kwargs gets everything.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):  # a callable with no introspectable signature
+        return dict(kwargs)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        return dict(kwargs)
+    named = {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    }
+    return {k: v for k, v in kwargs.items() if k in named}
+
+
+def _skip_reason(name: str, exc: ModuleNotFoundError) -> str | None:
+    """One line saying why this detector cannot run, or None when the missing
+    module is not the detector's own problem to explain.
+
+    Two skips are legitimate: the engine's module does not exist yet (they are
+    written in parallel with this file), and the engine needs an optional
+    dependency that is not installed. Anything else -- a wxledger module the
+    engine imports and that is genuinely broken -- is a bug, and a bug that
+    prints one tidy line and continues is a bug nobody finds.
+    """
+    missing = (exc.name or "").split(".")[0]
+    if (exc.name or "") in (f"wxledger.{name}", name):
+        return f"{name}: no such engine in this build (src/wxledger/{name}.py); skipping"
+    if missing == "wxledger":
+        return None
+    extra = DETECTOR_EXTRA.get(name)
+    how = f"uv sync --extra {extra}" if extra else f"install {missing}"
+    return f"{name}: needs {missing!r}, which is not installed ({how}); skipping"
 
 
 def _check_scan_params(con, sel, wanted: list[str], params: dict[str, object], args) -> int:
@@ -221,12 +337,12 @@ def _check_scan_params(con, sel, wanted: list[str], params: dict[str, object], a
 
 def cmd_scan(args: argparse.Namespace) -> int:
     import importlib
+    import time
 
     from wxledger import fdr, findings, store
 
     con = store.connect(args.data_dir)
-    wanted = [d.strip() for d in args.detectors.split(",") if d.strip()]
-    unknown = sorted(set(wanted) - set(DETECTORS))
+    wanted, unknown = _wanted_detectors(args.detectors)
     if unknown:
         print(f"unknown detector(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
@@ -245,20 +361,83 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
     n_breaks = homogeneity.ensure_breaks(con, sel, min_years=args.min_years)
     print(f"homogeneity: {n_breaks} suspected station break(s) on file for this area")
+    ran = 0
+    failed: list[str] = []
     for name in wanted:
-        mod = importlib.import_module(f"wxledger.{name}")
-        kwargs = {}
-        if name in _MIN_YEARS_KWARG:
-            kwargs[_MIN_YEARS_KWARG[name]] = args.min_years
-        found = fdr.apply_fdr(mod.run(con, sel, **kwargs))
-        # overwrite=True: _check_scan_params already vetted every detector in
-        # this list, with a better message than the library backstop gives.
-        n = findings.write_findings(
-            con, found, detector=name, area=sel.area.label, params=params, overwrite=True
-        )
+        started = time.perf_counter()
+        wants = {_MIN_YEARS_KWARG[name]: args.min_years} if name in _MIN_YEARS_KWARG else {}
+        try:
+            mod = importlib.import_module(f"wxledger.{name}")
+            run = getattr(mod, "run", None)
+            if not callable(run):
+                print(f"{name}: engine has no run(con, sel); skipping", file=sys.stderr)
+                continue
+            # `or []`: an engine that found nothing may return None, and that
+            # is a quiet detector, not a failed scan.
+            # Each detector names its own FDR procedure (fdr.py): BH for the
+            # question-led ones, BY where the family is negatively dependent.
+            found = fdr.apply_fdr(
+                list(run(con, sel, **_accepted_kwargs(run, wants)) or []),
+                method=getattr(mod, "FDR", "bh"),
+            )
+            # overwrite=True: _check_scan_params already vetted every detector
+            # in this list, with a better message than the library backstop
+            # gives. Inside the try because write_findings raises too -- a
+            # duplicate finding_id (two series that hash the same
+            # detector|area|subject|title) is a RuntimeError, and sweep keys
+            # 766 rows on one subject, so that collision is a live risk.
+            n = findings.write_findings(
+                con, found, detector=name, area=sel.area.label, params=params, overwrite=True
+            )
+        except ModuleNotFoundError as exc:
+            # The import above, and the heavy import every engine does inside
+            # run() (stumpy lives there so `import wxledger` stays light).
+            reason = _skip_reason(name, exc)
+            if reason is None:
+                failed.append(name)
+                _report_engine_failure(name, exc)
+                continue
+            print(reason, file=sys.stderr)
+            continue
+        except Exception as exc:  # noqa: BLE001 -- see _report_engine_failure
+            failed.append(name)
+            _report_engine_failure(name, exc)
+            continue
+        ran += 1
         tested = sum(1 for f in found if f.p_value is not None)
-        print(f"{name}: {len(found)} candidate(s) ({tested} tested), {n} written")
+        secs = time.perf_counter() - started
+        print(f"{name}: {len(found)} candidate(s) ({tested} tested), {n} written, {secs:.1f}s")
+    if wanted and not ran:
+        print(f"{PROG}: no detector could run; nothing was written", file=sys.stderr)
+        return 1
+    if failed:
+        print(
+            f"{PROG}: {len(failed)} detector(s) failed and wrote nothing: {', '.join(failed)}; "
+            "the rest of this scan is on file",
+            file=sys.stderr,
+        )
+        return 1
     return 0
+
+
+def _report_engine_failure(name: str, exc: BaseException) -> None:
+    """A detector that raised: the whole traceback, then one summary line.
+
+    Not a skip and not silence. The three wide engines enumerate their own
+    hypotheses over every station and every window in an area, so the row that
+    breaks one of them is a row nobody chose and nobody can predict -- and
+    before this, one such row took down every detector queued behind it,
+    including the twelve minutes of engine time already spent on the ones that
+    had not been written yet. The traceback goes to stderr because a bug that
+    prints one tidy line is a bug nobody finds, and `scan` exits non-zero so
+    the failure is not a green run with a quieter report.
+    """
+    import traceback
+
+    traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+    print(
+        f"{name}: {type(exc).__name__}: {_one_line(exc)}; skipping this detector", file=sys.stderr
+    )
 
 
 def _report(args: argparse.Namespace, con) -> int:

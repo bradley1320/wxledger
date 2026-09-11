@@ -97,6 +97,21 @@ adherence measurably drops.
 - **Storm reports cluster; storm days do not.** 239 Crawford hail reports fall
   on 137 days, 11 of them on 1999-03-05. Any test that treats reports as
   independent draws finds significance that vanishes at one row per county-day.
+- **Benjamini-Hochberg needs positive dependence, and two-tailed families do
+  not have it.** "Days above the 90th percentile" and "days below the 10th" of
+  one element move in opposite directions. Over the sweep's family BH rejected
+  something in 0.106 of null draws against a nominal 0.05, and with no signal
+  that figure IS the false-discovery rate. A detector whose family mixes tails
+  declares `FDR = "by"` (Benjamini-Yekutieli, valid under any dependence), and
+  any within-run title gate must call `fdr.adjust` with that same constant. Do
+  not accept "false discoveries clump, so a family-wise reading must expect
+  more": under a global null FDR and the chance of any rejection are equal.
+- **A calibrated detector can be calibrated because it is deaf.** motifs fires
+  at 0.006 under the null and detects an 8-sigma 5-day spike 6 percent of the
+  time, flat in the spike's size. Downsampling to 6,000 points averages a short
+  anomaly away, and z-normalised matrix-profile distance erases amplitude.
+  Always measure power beside the null, and never let a builder self-certify
+  either: the one engine whose skeptic never ran shipped both problems.
 
 ### Code
 - **Never `.to_pandas()`, `.pl()`, or `.fetchall()` a nationwide table.**

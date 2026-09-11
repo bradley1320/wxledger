@@ -11,9 +11,11 @@ a second connect() inside one process shares the instance instead of failing.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import textwrap
+import types
 from pathlib import Path
 
 import duckdb
@@ -484,3 +486,211 @@ def test_status_on_a_fresh_directory_creates_the_store(tmp_path, capsys):
 def test_one_line_trims_a_multi_line_duckdb_message():
     exc = duckdb.IOException("IO Error: Cannot open file\n\nFile is already open in x.exe (PID 7)")
     assert cli._one_line(exc) == "IO Error: Cannot open file"
+
+
+# --------------------------------------------------------------------------- #
+# The three wide engines: scan, motifs and sweep
+#
+# They are written in parallel with this file, so nothing here imports them.
+# Stubs go into sys.modules under their names instead, which is also what makes
+# these tests stable whether or not the real engine exists yet: importlib
+# returns what sys.modules holds.
+# --------------------------------------------------------------------------- #
+
+
+def _engine(fn) -> types.ModuleType:
+    mod = types.ModuleType("stub_engine")
+    mod.run = fn
+    return mod
+
+
+def _install(monkeypatch, name: str, fn) -> None:
+    monkeypatch.setitem(sys.modules, f"wxledger.{name}", _engine(fn))
+
+
+def _scan_argv(tmp_path: Path, detectors: str) -> list[str]:
+    return ["scan", "--state", "AR", "--data-dir", str(tmp_path), "--detectors", detectors]
+
+
+def test_the_three_engines_are_detectors_and_all_expands_to_every_one():
+    assert set(cli.DETECTORS) >= {"scan", "motifs", "sweep"}
+    assert cli._wanted_detectors("all") == (list(cli.DETECTORS), [])
+    assert cli._wanted_detectors("sweep,sweep,trend") == (["sweep", "trend"], [])
+    assert cli._wanted_detectors("all,bogus")[1] == ["bogus"]
+    # the default is every detector, the expensive ones included
+    args = build_parser().parse_args(["scan", "--state", "AR"])
+    assert cli._wanted_detectors(args.detectors)[0] == list(cli.DETECTORS)
+
+
+def test_scan_help_justifies_the_default_and_names_the_extra(capsys):
+    with pytest.raises(SystemExit):
+        main(["scan", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "scan, motifs and sweep are wide unled searches" in out
+    assert "uv sync --extra motifs" in out
+
+
+def test_engine_kwargs_are_filtered_to_the_signature():
+    def named(con, sel, *, min_years=30):
+        return []
+
+    def bare(con, sel):
+        return []
+
+    def anything(con, sel, **kwargs):
+        return []
+
+    assert cli._accepted_kwargs(named, {"min_years": 60}) == {"min_years": 60}
+    assert cli._accepted_kwargs(bare, {"min_years": 60}) == {}
+    assert cli._accepted_kwargs(anything, {"min_years": 60}) == {"min_years": 60}
+    # a callable whose signature cannot be read gets the keywords anyway:
+    # refusing to pass them would silently change what the engine ran on
+    assert cli._accepted_kwargs(object(), {"min_years": 60}) == {"min_years": 60}
+
+
+def test_skip_reason_separates_a_missing_engine_from_a_missing_extra():
+    absent = ModuleNotFoundError("No module named 'wxledger.motifs'", name="wxledger.motifs")
+    assert "no such engine" in cli._skip_reason("motifs", absent)
+    extra = ModuleNotFoundError("No module named 'stumpy'", name="stumpy")
+    reason = cli._skip_reason("motifs", extra)
+    assert "'stumpy'" in reason and "uv sync --extra motifs" in reason
+    other = ModuleNotFoundError("No module named 'scipy'", name="scipy")
+    assert "install scipy" in cli._skip_reason("sweep", other)
+    # a wxledger module the engine itself imports and cannot find is a bug,
+    # not a skip: None means "re-raise, do not tidy this away"
+    bug = ModuleNotFoundError("No module named 'wxledger.series'", name="wxledger.series")
+    assert cli._skip_reason("sweep", bug) is None
+
+
+def test_scan_routes_min_years_by_signature_and_never_to_the_spatial_scan(
+    tmp_path, offline, monkeypatch, capsys
+):
+    seen = {}
+
+    def sweep(con, sel, *, min_years=30):
+        seen["sweep"] = min_years
+        return [Finding(detector="sweep", area=sel.area.label, subject="S1", title="swept")]
+
+    def spatial(con, sel, **kwargs):
+        seen["scan"] = dict(kwargs)
+        return []
+
+    def motifs(con, sel):  # declares no keywords at all
+        seen["motifs"] = True
+        return None  # an engine that found nothing may say so with None
+
+    _seed(tmp_path).close()
+    _install(monkeypatch, "sweep", sweep)
+    _install(monkeypatch, "scan", spatial)
+    _install(monkeypatch, "motifs", motifs)
+    rc = main([*_scan_argv(tmp_path, "sweep,scan,motifs"), "--min-years", "45"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert seen == {"sweep": 45, "scan": {}, "motifs": True}
+    assert "sweep: 1 candidate(s) (0 tested), 1 written" in out
+    assert "motifs: 0 candidate(s) (0 tested), 0 written" in out
+    con = duckdb.connect(str(tmp_path / store.DB_NAME), read_only=True)
+    assert _ledger(con, "sweep") == [("S1", "candidate")]
+    con.close()
+
+
+def test_scan_prints_what_each_detector_cost(tmp_path, offline, monkeypatch, capsys):
+    _seed(tmp_path).close()
+    _install(monkeypatch, "sweep", lambda con, sel, **kw: [])
+    assert main(_scan_argv(tmp_path, "sweep")) == 0
+    line = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("sweep:")][0]
+    assert re.search(r", \d+\.\ds$", line), line
+
+
+def test_a_missing_extra_is_one_line_and_the_other_detectors_still_run(
+    tmp_path, offline, monkeypatch, capsys
+):
+    """stumpy is imported inside run(), so the failure arrives when the engine
+    runs, not when it is imported -- and it must not take the scan with it."""
+
+    def needs_stumpy(con, sel, **kwargs):
+        raise ModuleNotFoundError("No module named 'stumpy'", name="stumpy")
+
+    _seed(tmp_path).close()
+    _install(monkeypatch, "motifs", needs_stumpy)
+    _install(monkeypatch, "sweep", lambda con, sel, **kw: [])
+    rc = main(_scan_argv(tmp_path, "motifs,sweep"))
+    captured = capsys.readouterr()
+    assert rc == 0
+    err = [ln for ln in captured.err.splitlines() if ln.startswith("motifs:")]
+    assert len(err) == 1 and "uv sync --extra motifs" in err[0]
+    assert "Traceback" not in captured.err
+    assert "sweep: 0 candidate(s)" in captured.out
+
+
+def test_scan_exits_one_when_no_detector_could_run(tmp_path, offline, monkeypatch, capsys):
+    def needs_stumpy(con, sel, **kwargs):
+        raise ModuleNotFoundError("No module named 'stumpy'", name="stumpy")
+
+    _seed(tmp_path).close()
+    _install(monkeypatch, "motifs", needs_stumpy)
+    assert main(_scan_argv(tmp_path, "motifs")) == 1
+    assert "no detector could run" in capsys.readouterr().err
+
+
+def test_an_engine_without_a_run_is_a_skip_not_a_crash(tmp_path, offline, monkeypatch, capsys):
+    _seed(tmp_path).close()
+    monkeypatch.setitem(sys.modules, "wxledger.scan", types.ModuleType("half_written"))
+    _install(monkeypatch, "sweep", lambda con, sel, **kw: [])
+    assert main(_scan_argv(tmp_path, "scan,sweep")) == 0
+    assert "scan: engine has no run(con, sel); skipping" in capsys.readouterr().err
+
+
+def test_an_engine_error_is_loud_but_does_not_lose_the_other_detectors(
+    tmp_path, offline, monkeypatch, capsys
+):
+    """A broken engine is not a skip and is not silence.
+
+    It used to be neither: the exception left cmd_scan entirely, so every
+    detector queued behind the broken one was simply never run -- twelve
+    minutes of engine time on a Van Buren scan, thrown away because one wide
+    engine met one row nobody chose. It prints its whole traceback (a bug that
+    prints one tidy line is a bug nobody finds), the rest of the scan runs and
+    is written, and the command exits 1 so it is not a green run."""
+
+    def broken(con, sel, **kwargs):
+        raise ValueError("half-written")
+
+    _seed(tmp_path).close()
+    _install(monkeypatch, "sweep", broken)
+    _install(monkeypatch, "trend", lambda con, sel, **kw: [_finding("S9", title="kept")])
+    rc = main(_scan_argv(tmp_path, "sweep,trend"))
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "Traceback" in captured.err and "half-written" in captured.err
+    assert "sweep: ValueError: half-written; skipping this detector" in captured.err
+    assert "1 detector(s) failed and wrote nothing: sweep" in captured.err
+    assert "trend: 1 candidate(s)" in captured.out
+    con = duckdb.connect(str(tmp_path / store.DB_NAME), read_only=True)
+    assert _ledger(con, "trend") == [("S9", "candidate")]
+    assert _ledger(con, "sweep") == []
+    con.close()
+
+
+def test_a_duplicate_finding_id_loses_one_engine_not_the_scan(
+    tmp_path, offline, monkeypatch, capsys
+):
+    """sweep keys hundreds of series on one subject (the area label), so two
+    series that hash the same detector|area|subject|title is a live risk, and
+    write_findings raises RuntimeError on it. Before, main() caught that as an
+    operational error and returned 1 with every later detector unrun."""
+
+    def collides(con, sel, **kwargs):
+        return [
+            Finding(detector="sweep", area=sel.area.label, subject=sel.area.label, title="same"),
+            Finding(detector="sweep", area=sel.area.label, subject=sel.area.label, title="same"),
+        ]
+
+    _seed(tmp_path).close()
+    _install(monkeypatch, "sweep", collides)
+    _install(monkeypatch, "trend", lambda con, sel, **kw: [_finding("S9", title="kept")])
+    rc = main(_scan_argv(tmp_path, "sweep,trend"))
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "duplicate finding_id" in captured.err
+    assert "trend: 1 candidate(s)" in captured.out

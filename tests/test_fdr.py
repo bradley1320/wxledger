@@ -14,7 +14,14 @@ import random
 
 import pytest
 
-from wxledger.fdr import apply_fdr, benjamini_hochberg
+from wxledger.fdr import (
+    adjust,
+    apply_fdr,
+    benjamini_hochberg,
+    benjamini_yekutieli,
+    by_constant,
+    floor_factor,
+)
 from wxledger.findings import Finding
 
 
@@ -236,3 +243,99 @@ def test_apply_fdr_on_empty_and_all_descriptive_lists():
     out = apply_fdr(only_descriptive)
     assert [f.q_value for f in out] == [None, None]
     assert [f.n_tests for f in out] == [None, None]
+
+
+# ----------------------------------------------------- benjamini_yekutieli
+
+
+def reference_by(p_values: list[float]) -> list[float]:
+    """BY q-values from the definition, sharing nothing with the shipped code:
+
+        c(m)  = sum over k = 1 .. m of 1/k
+        q_(i) = min(1, min over j >= i of c(m) * m * p_(j) / j)
+
+    The harmonic sum is computed here by its own loop, so an off-by-one in the
+    shipped by_constant (summing to m - 1, or from 0) cannot be shared."""
+    m = len(p_values)
+    if m == 0:
+        return []
+    c = 0.0
+    for k in range(1, m + 1):
+        c += 1.0 / k
+    order = sorted(range(m), key=lambda i: p_values[i])
+    out = [0.0] * m
+    for i in range(m):
+        tail = [c * m * p_values[order[j]] / (j + 1) for j in range(i, m)]
+        out[order[i]] = min(1.0, min(tail))
+    return out
+
+
+def test_by_constant_is_the_harmonic_number():
+    assert by_constant(0) == 1.0 and by_constant(1) == 1.0
+    assert by_constant(2) == pytest.approx(1.5)
+    assert by_constant(4) == pytest.approx(1 + 1 / 2 + 1 / 3 + 1 / 4)
+    # the sweep's Van Buren family: about ln(765) + 0.5772
+    assert by_constant(765) == pytest.approx(7.217, abs=1e-3)
+
+
+def test_by_agrees_with_an_independently_written_reference():
+    for ps in _random_vectors(300, seed=11):
+        assert benjamini_yekutieli(ps) == pytest.approx(reference_by(ps), abs=1e-12)
+
+
+def test_by_is_never_less_conservative_than_bh():
+    """The whole point: BY may only ever raise a q, never lower it."""
+    for ps in _random_vectors(300, seed=12):
+        for q_by, q_bh in zip(benjamini_yekutieli(ps), benjamini_hochberg(ps), strict=True):
+            assert q_by >= q_bh - 1e-15
+
+
+def test_by_hand_worked_example():
+    # m = 4, c(4) = 25/12, so c * m = 25/3. Sorted p: 0.001, 0.01, 0.02, 0.5.
+    # raw (25/3) * p / j:  rank 1 = 1/120, rank 2 = 1/24, rank 3 = 1/18,
+    #                      rank 4 = 25/24 -> capped at 1.
+    # The downward clamp changes nothing here: the raw values already rise.
+    ps = [0.02, 0.5, 0.001, 0.01]
+    assert benjamini_yekutieli(ps) == pytest.approx([1 / 18, 1.0, 1 / 120, 1 / 24])
+    # BH on the same vector is exactly c(4) = 25/12 times smaller, below the cap
+    bh = benjamini_hochberg(ps)
+    assert bh[2] * 25 / 12 == pytest.approx(1 / 120)
+
+
+def test_adjust_dispatches_and_refuses_an_unknown_method():
+    ps = [0.001, 0.04, 0.2]
+    assert adjust(ps) == benjamini_hochberg(ps)
+    assert adjust(ps, "bh") == benjamini_hochberg(ps)
+    assert adjust(ps, "by") == benjamini_yekutieli(ps)
+    # A silent fallback to BH is the under-correction this module guards against.
+    with pytest.raises(ValueError):
+        adjust(ps, "bonferroni")
+
+
+def test_floor_factor_is_the_multiplier_on_the_smallest_p():
+    assert floor_factor(10, "bh") == 10
+    assert floor_factor(10, "by") == pytest.approx(10 * by_constant(10))
+    # A permutation floor of 2e-6 over 765 series: reachable under BH, and
+    # still reachable under BY, which is what the sweep's refinement is for.
+    assert 2e-6 * floor_factor(765, "by") < 0.05
+
+
+def test_apply_fdr_honours_the_method():
+    fs = [_finding("a", 0.001), _finding("b", 0.01), _finding("c", 0.3)]
+    apply_fdr(fs, method="by")
+    want = benjamini_yekutieli([0.001, 0.01, 0.3])
+    assert [f.q_value for f in fs] == pytest.approx(want)
+    assert all(f.n_tests == 3 for f in fs)
+
+
+def test_the_sweep_declares_by_and_the_cli_reads_it():
+    """The declaration and the read are both load-bearing: drop either and the
+    sweep's family is corrected by BH, whose guarantee its negatively dependent
+    tails void."""
+    import inspect
+
+    from wxledger import cli, sweep
+
+    assert sweep.FDR == "by"
+    body = inspect.getsource(cli.cmd_scan)
+    assert 'getattr(mod, "FDR", "bh")' in body

@@ -15,6 +15,14 @@ believes it.*
   `report.py` renders per detector.
 - 2026-09-05 second run, Van Buren AR at 50 mi: 614 findings, 57 tested,
   report 124 KB (was 1.3 MB). Scan 47 s. 196 tests, CI green.
+- 2026-09-05: 40-agent audit; trend and seasonality recalibrated, a title gate
+  that could never fire fixed, 1,416 lost Arkansas zone rows recovered.
+- 2026-09-10: Three unled discovery engines, which enumerate their own
+  questions instead of answering ones a person chose. `scan` (Kulldorff
+  space-time scan, episode-blocked null, 5.3 percent under no signal where the
+  textbook null gave 13.4), `sweep` (every element x statistic x percentile
+  threshold x window, about 324 series per area), `motifs` (stumpy matrix
+  profile, surrogate null). All three run by default. 452 tests.
 
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
@@ -48,19 +56,32 @@ visible rather than quietly overwritten.*
   from raw station files without being told to look for it.
 
 ## What's next
-1. Review the second ledger. It is smaller and the obvious artifacts are gone,
-   so the question now is whether the survivors hold and what the anomaly
-   section (still 459 descriptive findings) is worth.
-2. Anomaly is still descriptive only and the largest part of the report.
-   Decide whether it earns its space or should collapse to a per-station table.
-3. The `station-break` tag fires on a break anywhere in the record, which is
+1. **Run the three engines on real data and review what they find.** They are
+   built and calibrated on synthetic nulls only; no real-area ledger holds
+   their output yet. Van Buren first, since its trend findings are the
+   best-understood baseline to compare against.
+2. **motifs is nearly deaf.** Conservative (0.006 under the null) but it finds
+   an 8-sigma 5-day spike 6 percent of the time, flat in the spike's size.
+   Profile short windows at full resolution rather than after downsampling to
+   6,000 points, and add stumpy's non-normalised mode so amplitude counts.
+3. **sweep traded power for its guarantee.** Benjamini-Yekutieli took its
+   null discoveries from 0.106 to 0 of 500, and a July-only trend of 1.2 C per
+   decade is now found a third of the time. A dependence-aware procedure that
+   is less conservative than BY (a resampling-based FDR over the whole family)
+   would recover some power without giving up the guarantee.
+4. The anomaly detector is still descriptive only (459 findings for Van Buren)
+   and the largest part of the report. Decide whether it earns its space or
+   should collapse to a per-station table; motifs overlaps it once it can see
+   amplitude.
+5. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-4. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+6. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
-5. County polygons instead of centroid radii; Connecticut counties and Puerto
-   Rico in the gazetteer; retired NWS zones via CZ_NAME matching.
-6. A second area, to see what the pipeline does somewhere it was not tuned.
+7. County polygons instead of centroid radii; Connecticut counties and Puerto
+   Rico in the gazetteer. (Retired NWS zones are handled: the CZ_NAME fallback
+   was built in the 2026-09-05 audit fixes and unmapped rows are now counted.)
+8. A second area, to see what the pipeline does somewhere it was not tuned.
 
 ## What's blocked
 Nothing.
@@ -68,6 +89,19 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-10: **sweep uses Benjamini-Yekutieli, not Hochberg.** Its family tests
+  both tails of every statistic, which is negative dependence, and BH's guarantee
+  needs positive. Under BH, 0.106 of null draws produced a discovery; under BY,
+  0 of 500. Rejected the builder's defence that clumped false discoveries are
+  what a family-wise reading of FDR must expect: under a global null the
+  false-discovery rate and the chance of any rejection are the same number.
+  Each detector now declares its own `FDR`, the CLI reads it, and the sweep's
+  within-run title gate calls `fdr.adjust` with the same constant.
+- 2026-09-10: **All three engines are in the default `--detectors`.** Rejected
+  making them opt-in: an engine a person has to ask for only answers questions
+  that person already had, which is the thing this project exists to avoid.
+  They cost minutes; `--detectors records,anomaly,seasonality,trend` is the
+  quick path.
 - 2026-09-04: **Station homogeneity screen before trusting a step.** The
   first review found the strongest records finding (Ozark 101 lows to 6
   highs, 1985 to 1994) was a 2 C TMIN step after a nine-month gap in 1984,
