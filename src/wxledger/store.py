@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
+import polars as pl
 
 HAVE_SYSCONF = hasattr(os, "sysconf") and "SC_PHYS_PAGES" in getattr(os, "sysconf_names", {})
 
@@ -202,6 +204,24 @@ CREATE TABLE IF NOT EXISTS tract_population (
     PRIMARY KEY (vintage, geoid)
 );
 
+-- NOAA ERSST v5 monthly sea surface temperature, 2-degree grid, 1854 on. The
+-- first source here that is not a point on land. Values are ABSOLUTE degrees C,
+-- not anomalies: the baseline belongs to the question being asked, so it is
+-- applied in ersst.regional_series and always stated. Land and permanent ice
+-- cells are dropped at parse, and the mask is constant over the whole record
+-- (10,988 ocean cells every month), so an average over cells is comparable
+-- across time. Cells are 2 degrees, so any aggregate MUST weight by cos(lat) --
+-- unweighted, the global mean comes out 4.5 C too cold because the smallest
+-- cells are the most numerous. No primary key, for the reason daily_obs has
+-- none; ersst.load_file replaces a year at a time.
+CREATE TABLE IF NOT EXISTS sst_grid (
+    year  SMALLINT NOT NULL,
+    month TINYINT  NOT NULL,       -- 1-12; the current year's file is partial
+    lat   DOUBLE   NOT NULL,       -- cell centre, -88 to 88 by 2
+    lon   DOUBLE   NOT NULL,       -- cell centre, -180 to 178 by 2 (file is 0..358E)
+    sst_c DOUBLE   NOT NULL
+);
+
 -- The candidate ledger. Detectors write here; the review layer changes status.
 CREATE TABLE IF NOT EXISTS findings (
     finding_id          VARCHAR PRIMARY KEY,   -- stable hash of detector|area|subject|title
@@ -235,6 +255,26 @@ CREATE TABLE IF NOT EXISTS ingest_log (
     PRIMARY KEY (source, key)
 );
 """
+
+
+@dataclass(frozen=True)
+class ArrowStream:
+    """Lets DuckDB scan a polars frame without pyarrow.
+
+    con.register(name, polars_df) calls polars' to_arrow(), which needs
+    pyarrow, and pyarrow is not a dependency here. DuckDB also accepts any
+    object exposing the Arrow PyCapsule interface, which polars implements
+    natively, so this adapter hides the frame's type and forwards the stream.
+    DuckDB calls the method afresh for every scan, so re-use is safe.
+
+    The other direction is `fetchnumpy`, not DuckDB's `.pl()`, for the same
+    reason: see series.load_series.
+    """
+
+    frame: pl.DataFrame
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        return self.frame.__arrow_c_stream__(requested_schema)
 
 
 def utcnow() -> datetime:

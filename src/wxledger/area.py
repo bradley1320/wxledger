@@ -30,7 +30,7 @@ import duckdb
 import httpx
 import polars as pl
 
-from wxledger.store import log_ingest, raw_dir
+from wxledger.store import ArrowStream, log_ingest, raw_dir
 
 KM_PER_MILE = 1.609344
 EARTH_RADIUS_KM = 6371.0088
@@ -227,23 +227,6 @@ def _download(url: str, dest: Path, *, client: httpx.Client | None = None) -> No
         part.unlink(missing_ok=True)
 
 
-@dataclass(frozen=True)
-class _ArrowStream:
-    """Lets DuckDB scan a polars frame without pyarrow.
-
-    con.register(name, polars_df) calls polars' to_arrow(), which needs
-    pyarrow, and pyarrow is not a dependency here. DuckDB also accepts any
-    object exposing the Arrow PyCapsule interface, which polars implements
-    natively, so this adapter hides the frame's type and forwards the stream.
-    DuckDB calls the method afresh for every scan, so re-use is safe.
-    """
-
-    frame: pl.DataFrame
-
-    def __arrow_c_stream__(self, requested_schema=None):
-        return self.frame.__arrow_c_stream__(requested_schema)
-
-
 def _bulk_load(
     con: duckdb.DuckDBPyConnection,
     table: str,
@@ -256,7 +239,7 @@ def _bulk_load(
     mode 'reload' deletes everything then inserts (the station index, which
     is a snapshot: a station dropped from the file should vanish here too)."""
     view = f"_wx_src_{table}"
-    con.register(view, _ArrowStream(df))
+    con.register(view, ArrowStream(df))
     try:
         con.begin()
         if mode == "reload":
