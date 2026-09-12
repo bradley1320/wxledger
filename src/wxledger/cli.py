@@ -66,10 +66,12 @@ import sys
 
 PROG = "wxledger"
 # Run order, and the order `--detectors all` expands to. The four question-led
-# detectors first, then the three engines that generate their own questions;
-# an engine that dies mid-development therefore costs the reader nothing that
-# already worked.
-DETECTORS = ("records", "anomaly", "seasonality", "trend", "scan", "motifs", "sweep")
+# detectors first, then the engines that generate their own questions; an engine
+# that dies mid-development therefore costs the reader nothing that already
+# worked. `tracks` is the fourth engine and runs by default like the others: it
+# is the one that asks which place gets more tornadoes than its region, counted
+# as whole SPC tracks, which none of the other three can ask at all.
+DETECTORS = ("records", "anomaly", "seasonality", "trend", "scan", "tracks", "motifs", "sweep")
 ALL = "all"
 # Detector -> the pyproject extra it needs. Named so the skip line can tell a
 # person what to install instead of just what failed.
@@ -230,8 +232,9 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 # same floor the area resolver used to pick stations, so a station that
 # qualified for fetch is not silently skipped at scan. motifs and sweep are
 # station-series engines and take the same floor under its plain name; `scan`
-# is spatial -- its unit is a county-year of storm reports, not a station
-# record -- so --min-years says nothing about it and none is routed.
+# and `tracks` are spatial -- their units are storm reports and tornado tracks,
+# not station records -- so --min-years says nothing about them and none is
+# routed.
 _MIN_YEARS_KWARG = {
     "records": "min_years_per_date",
     "anomaly": "min_years",

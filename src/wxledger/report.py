@@ -66,7 +66,16 @@ import duckdb
 from wxledger.store import utcnow
 
 # Sections come out in this order; detectors not listed follow alphabetically.
-DETECTOR_ORDER = ("records", "anomaly", "seasonality", "trend", "scan", "motifs", "sweep")
+DETECTOR_ORDER = (
+    "records",
+    "anomaly",
+    "seasonality",
+    "trend",
+    "scan",
+    "tracks",
+    "motifs",
+    "sweep",
+)
 MAX_TABLE_ROWS = 25
 MAX_MARGIN_ROWS = 25
 MAX_SCREENED_ROWS = 60
@@ -549,7 +558,7 @@ def _subject_kind(r: dict[str, Any], label: str) -> str:
         return "area"
     if re.fullmatch(r"\d{5}", str(r.get("subject") or "")):
         return "county"
-    return "cluster" if str(r.get("detector") or "") == "scan" else "station"
+    return "cluster" if str(r.get("detector") or "") in ("scan", "tracks") else "station"
 
 
 def _name(r: dict[str, Any]) -> str:
@@ -751,6 +760,11 @@ def fmt_effect_row(r: dict[str, Any]) -> str:
             if rr is not None:
                 counts = f" ({obs:g} vs {exp:.1f})" if obs is not None and exp is not None else ""
                 return f"RR {rr:.2f}{counts}"
+        elif det == "tracks":
+            obs = _num(ev.get("observed"))
+            exp = _tracks_expected(ev)
+            if obs is not None and exp:
+                return f"O/E {obs / exp:.2f} ({obs:g} vs {exp:.1f} days)"
         elif det == "sweep":
             interest = _sweep_interest(r, ev)
             effect = fmt_effect(r.get("effect_size"))
@@ -814,7 +828,9 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
             "the baseline calendar, and the shift of the peak in days (negative = earlier). "
             "trend: change per decade in the series' own unit (mm, degC, days). scan: relative "
             "risk of the cluster against its stratum's own baseline, with observed against "
-            "expected. sweep: the series' own effect and the engine's interest score, which is "
+            "expected. tracks: separate storm days with a tornado in the window over the days "
+            "its background expects. sweep: the series' own effect and the engine's interest "
+            "score, which is "
             "what its ranking means. anomaly and motifs rows carry no test: a return period "
             "capped at the record length, or a distance to the nearest matching shape, is a "
             "rank, not a probability.",
@@ -2528,6 +2544,230 @@ def _render_scan(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
     return out + _generic_sections(other)
 
 
+# --------------------------------------------------------------------------- tracks
+
+
+TRACKS_LEGEND = (
+    "Days is the test's unit: separate storm days on which a tornado track of that rating "
+    "passed within the radius, each storm counted once however many tornadoes it laid down "
+    "there. Tracks is the number of distinct SPC tracks in the same circle. Expected is the "
+    "days the regional background predicts (Model bg), or that background times a population "
+    "term fitted to the tracks (Model pop), so a hotspot on a town is judged against the extra "
+    "tornadoes a town gets rated anyway. p is ranked against the largest excess (or deficit) "
+    "anywhere in the sweep, so searching every centre, radius and rating is already paid for."
+)
+
+
+def _tracks_kind(ev: dict[str, Any]) -> str:
+    return str(ev.get("kind") or "")
+
+
+def _tracks_model(ev: dict[str, Any]) -> str:
+    """'bg' (regional background) or 'pop' (background and population)."""
+    return str(ev.get("model") or "")
+
+
+def _tracks_expected(ev: dict[str, Any]) -> float | None:
+    key = "expected_population" if ev.get("model") == "pop" else "expected_background"
+    return _num(_pick(ev, key, "expected"))
+
+
+def _tracks_where(ev: dict[str, Any], r: dict[str, Any], ctx: _Ctx) -> str:
+    if _tracks_kind(ev) == "local":
+        return _escape_cell(str(r.get("subject") or ctx.label))
+    return _cluster_place(ev, ctx, []) or _escape_cell(str(r.get("subject") or ""))
+
+
+def _tracks_depends(ev: dict[str, Any]) -> str:
+    d = ev.get("depends_on_population")
+    if d is True:
+        return "yes"
+    if d is False:
+        return "no"
+    return ""
+
+
+def _tracks_test_table(pairs: list[tuple[dict[str, Any], dict[str, Any]]], ctx: _Ctx) -> str:
+    header = [
+        "Window",
+        "Model",
+        "Where",
+        "Radius km",
+        "Rating",
+        "Years",
+        "Days",
+        "Tracks",
+        "Expected",
+        "O/E",
+        "p",
+        "q",
+        "Depends on population",
+        "Holdout",
+    ]
+    body = []
+    for r, ev in pairs[:MAX_CLUSTER_ROWS]:
+        obs = _num(ev.get("observed"))
+        exp = _tracks_expected(ev)
+        direction = "excess" if ev.get("direction") == "high" else "deficit"
+        kind = "named point" if _tracks_kind(ev) == "local" else f"sweep {direction}"
+        body.append(
+            [
+                kind,
+                _tracks_model(ev),
+                _tracks_where(ev, r, ctx),
+                _radius_text(ev),
+                _stratum_text(ev),
+                _window(r, ev),
+                "" if obs is None else f"{obs:g}",
+                fmt_value(ev.get("tracks_within")) if ev.get("tracks_within") is not None else "",
+                "" if exp is None else f"{exp:.1f}",
+                "" if obs is None or not exp else f"{obs / exp:.2f}",
+                fmt_q(_num(ev.get("p_value", r.get("p_value")))),
+                fmt_q(r.get("q_value")),
+                _tracks_depends(ev),
+                r.get("holdout") or "",
+            ]
+        )
+    out = _md_table(header, body)
+    if len(pairs) > MAX_CLUSTER_ROWS:
+        out += f"\n\n... {len(pairs) - MAX_CLUSTER_ROWS} more window(s), in findings.csv"
+    return out + "\n\n" + TRACKS_LEGEND
+
+
+def _tracks_notes(pairs: list[tuple[dict[str, Any], dict[str, Any]]], ctx: _Ctx) -> str:
+    """Every tested window's detail, significant ones first. There are at most six, so
+    none is cut: the population comparison and the holdout live in these paragraphs."""
+    lines: list[str] = []
+    for r, ev in sorted(pairs, key=lambda pr: (not _significant(pr[0]), *_q_key(pr[0]))):
+        head = _title(r)
+        mark = " (significant)" if _significant(r) else ""
+        lines.append(f"- **{head}**{mark}")
+        sec = ev.get("secondary_clusters")
+        if isinstance(sec, list) and sec:
+            parts = []
+            for w in sec[:MAX_TABLE_ROWS]:
+                if not isinstance(w, dict):
+                    continue
+                parts.append(
+                    f"{fmt_value(w.get('observed'))} days against {fmt_value(w.get('expected'))} "
+                    f"within {fmt_value(w.get('radius_km'))} km of "
+                    f"{_escape_cell(str(w.get('centre_label') or ''))} (p "
+                    f"{fmt_value(w.get('p_value'))})"
+                )
+            if parts:
+                lines.append("  - Secondary windows, not separate tests: " + "; ".join(parts))
+        detail = " ".join(str(r.get("detail") or "").split())
+        if detail:
+            lines.append(f"  - {truncate(detail, 2400)}")
+    return "\n".join(["**The tested windows**", "", *lines]) if lines else ""
+
+
+def _tracks_place_rows(
+    rows: list[dict[str, Any]], ctx: _Ctx
+) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """(place name, count table, row) for the named point and each county centroid."""
+    out: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    seen: set[str] = set()
+    for r in rows:
+        ev = _ev(r)
+        table = ev.get("counts_here")
+        if not isinstance(table, dict):
+            continue
+        kind = _tracks_kind(ev)
+        if kind == "local":
+            name = str(r.get("subject") or ctx.label)
+        elif kind == "centroid":
+            f = _fips(ev.get("county_fips") or r.get("subject"))
+            name = _county_label(f, ctx, ev.get("centre_label")) if f else str(r.get("subject"))
+        else:
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append((name, table, r))
+    return out
+
+
+def _seq(v: Any, fmt: str = "{}") -> str:
+    if not isinstance(v, list | tuple):
+        return ""
+    return "/".join(fmt.format(x) if _is_scalar(x) and x is not None else "" for x in v)
+
+
+def _tracks_place_table(rows: list[dict[str, Any]], ctx: _Ctx) -> str:
+    places = _tracks_place_rows(rows, ctx)
+    if not places:
+        return ""
+    radii = ""
+    for _, table, _ in places:
+        radii = _seq(table.get("radii_km"), "{:g}")
+        if radii:
+            break
+    header = [
+        "Place",
+        f"F1/EF1+ tracks within {radii} km, all years",
+        "days",
+        "track percentile",
+        "since 1996",
+        "days",
+        "Expected days (bg), all years",
+    ]
+    body = []
+    for name, table, _ in places[: MAX_TABLE_ROWS * 4]:
+        a = (
+            table.get("F1/EF1+ all years")
+            if isinstance(table.get("F1/EF1+ all years"), dict)
+            else {}
+        )
+        b = table.get("F1/EF1+ 1996+") if isinstance(table.get("F1/EF1+ 1996+"), dict) else {}
+        body.append(
+            [
+                _escape_cell(name),
+                _seq(a.get("tracks")),
+                _seq(a.get("storm_days")),
+                _seq(a.get("track_percentile"), "{:.0f}"),
+                _seq(b.get("tracks")),
+                _seq(b.get("storm_days")),
+                _seq(a.get("expected_background"), "{:.1f}"),
+            ]
+        )
+    return "\n\n".join(
+        [
+            "### How many times a tornado passed each named place",
+            _md_table(header, body),
+            "Every radius of the ladder, every place the selection names. The percentile is "
+            "where the place's track count falls among every centre of the area's lattice; "
+            "whether it is unusual is the test's answer in the windows above and in each "
+            "row's own title, not its rank.",
+        ]
+    )
+
+
+def _render_tracks(rows: list[dict[str, Any]], ctx: _Ctx) -> list[str]:
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    keyed: set[int] = set()
+    for r in rows:
+        ev = _ev(r)
+        if _is_tested(r) and _tracks_kind(ev) in ("cluster", "local"):
+            pairs.append((r, ev))
+            keyed.add(id(r))
+    pairs.sort(key=lambda pr: (*_q_key(pr[0]), str(pr[0].get("title") or "")))
+    out: list[str] = []
+    if pairs:
+        n_sig = sum(1 for r, _ in pairs if _significant(r))
+        out.append(f"{_plural(len(pairs), 'tested window')}, {n_sig} at q <= {SIGNIFICANT_Q:g}.")
+        out += ["### Tested windows", _tracks_test_table(pairs, ctx)]
+        notes = _tracks_notes(pairs, ctx)
+        if notes:
+            out.append(notes)
+    place = _tracks_place_table(rows, ctx)
+    if place:
+        out.append(place)
+        keyed |= {id(r) for _, _, r in _tracks_place_rows(rows, ctx)}
+    other = [r for r in rows if id(r) not in keyed]
+    return out + _capped_generic(other)
+
+
 # --------------------------------------------------------------------------- motifs
 
 
@@ -3220,6 +3460,7 @@ RENDERERS = {
     "seasonality": _render_seasonality,
     "trend": _render_trend,
     "scan": _render_scan,
+    "tracks": _render_tracks,
     "motifs": _render_motifs,
     "sweep": _render_sweep,
 }
