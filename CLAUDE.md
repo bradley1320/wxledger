@@ -55,6 +55,34 @@ adherence measurably drops.
   counts gaps as coverage: 1900 to 1910 plus 2000 to 2026 reads as 127 years.
   The area resolver uses the span to pick stations; detectors recheck on the
   loaded series and skip what is really short.
+- **A grid cell is not a sample; weight it by cos(lat).** ERSST cells are 2
+  degrees, so a polar cell covers a fraction of an equatorial one while
+  counting the same in an unweighted mean. Global January 2020 comes out
+  14.07 C unweighted against 18.52 C weighted. Every aggregate over sst_grid
+  weights, and anything gridded added later has to as well.
+- **sst_grid holds absolute SST, not anomalies.** The file is hundredths of a
+  degree C; the baseline belongs to the question, so it is applied in
+  `ersst.regional_series` and always named. Its anomaly is per cell against
+  that cell's own mean for that calendar month, never the box mean minus one
+  box-wide number, which mixes the seasonal cycle into the departure.
+- **ERSST before about 1950 is interpolation over sparse ship reports.** The
+  field is complete because it is filled, not because it was measured, and the
+  bucket corrections are larger than any single year's signal. Treat the early
+  decades as a trend only; say so on any finding whose window opens there.
+- **ERSST's land/ice mask is constant** (10,988 ocean cells every month, 1854
+  to 2026, verified). That is what makes a mean over cells comparable across
+  time. If a future source has a mask that moves, the membership change will
+  read as a temperature change; re-verify before averaging.
+- **Our global SST is not NOAA's published global ocean figure, and must never
+  be quoted as it.** Against NOAAGlobalTemp v6's aravg ocean series: r 0.9978
+  over 2,064 months, but ours runs +0.083 C high, and the offset shrinks with
+  time (+0.090 in 1880-1919 to +0.063 in 2000-2025) so our century trend is
+  +0.404 C against NOAA's +0.432. Cause: NOAAGlobalTemp masks sea ice and
+  regrids to 5 degrees; the ice cells it drops are net cold-anomaly here.
+  Trend, structure and regional comparison agree with NOAA; the level does
+  not. August 2026 is +1.172 here, +1.08 at NCEI. Note also that aravg is
+  based on 1971-2000, so it is not level-comparable to a 20th-century baseline
+  without converting first.
 
 ### Analysis
 - **Fort Smith station history is not climate.** GHCN-Daily has two ids:
@@ -144,8 +172,9 @@ adherence measurably drops.
 
 - **DuckDB to polars needs pyarrow, which is not a dependency.** `con.register(df)`,
   `rel.pl()` and `df.to_arrow()` all raise without it. Pull results with
-  `fetchnumpy()` (series.py) or the Arrow PyCapsule adapter in area.py. Do not
-  add pyarrow casually; the extras split is deliberate.
+  `fetchnumpy()` (series.py); push frames in with `store.ArrowStream`, the
+  PyCapsule adapter. Do not add pyarrow casually; the extras split is
+  deliberate.
 - **Python UDFs in DuckDB cost about 1.5 ms per row.** parse_damage as a UDF
   made one nationwide Storm Events year take 213 s. Express row logic in SQL
   and keep the Python twin for tests.

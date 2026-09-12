@@ -25,6 +25,19 @@ believes it.*
   profile, surrogate null). All three run by default. 452 tests.
 - 2026-09-10: First real run of the engines (Van Buren, 4 min 39 s for all
   seven detectors) and a 33-agent review of what they found. See below.
+- 2026-09-11: `tracks.py`, the tornado detector the engines could not reach:
+  whole SPC paths, distinct storm days, population control. `spc.py` and
+  `population.py` feed it.
+- 2026-09-11: `ersst.py` and `sst_grid`, the first source here that is not a
+  point on land. NOAA ERSST v5, 2-degree monthly SST, 1854 on, ASCII so no
+  netCDF dependency. `regional_series` gives an area-weighted anomaly for a
+  named box or any lat/lon box against a stated baseline. Ocean state is now
+  available as a covariate the detectors can pick up on their own, rather than
+  a mechanism a person asserts. 495 tests. Validated end to end against
+  NOAAGlobalTemp v6's published ocean series: r 0.9978 over 2,064 months, and
+  the independent structural claim that prompted this ("the 20 warmest months
+  on record have all come since 2023") reproduces exactly. Level runs +0.083 C
+  above NOAA's for documented reasons; see CLAUDE.md before quoting a number.
 
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
@@ -93,10 +106,14 @@ q 0.05, all from scan; none survived review.*
   tornado must damage something to be rated.
 
 ## What's next
-1. **Build the detector the user actually asked for: distinct tornado tracks
-   per land area, with a population control.** Every engine missed it by
-   design. Count whole paths, not county pieces; scan's episode-blocked null
-   cannot ask "does this place get more storms" at all.
+1. **Finish `tracks.py`'s loose ends.** The detector is built and calibrated
+   (the bandwidth floor bug that rejected 38.3 percent of no-signal fields is
+   fixed, now 3.2). Still open: `POP_ITER` has no test; the population term is
+   fitted on a 2020 snapshot applied back to 1950, which assumes towns stay
+   where they are; and the strong-tornado decline it reports near Van Buren
+   (F2+ 0.63/yr to 1987 against 0.26/yr since) is partly rating practice, since
+   pre-1975 F-scale ratings were assigned retrospectively and ran high. That
+   caveat is not in the detector's own output yet.
 2. **Make snow visible.** Add SNOW and SNWD to records and anomaly; test DJF
    snow in sweep (it was never tested); handle presumed-zero coop days.
 3. **Fix what misleads the reader now:** scan titles quote a share ratio
@@ -121,12 +138,21 @@ q 0.05, all from scan; none survived review.*
 7. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-8. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+8. **Nothing reads `sst_grid` yet.** The table is loaded and queryable but no
+   detector consults it, so the ocean cannot yet explain anything. The honest
+   way in is a covariate, not a new question: let `trend` and `sweep` carry an
+   optional regional SST series and report how much of a local trend survives
+   conditioning on it. Van Buren precipitation up 17 percent since 1990 is the
+   obvious first test. Lags matter (Gulf SST leads a rain season by months),
+   and both series are autocorrelated, so any correlation needs an
+   effective-sample-size correction or a phase-randomised null -- a naive
+   Pearson r between two trending series will be significant and meaningless.
+9. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
-9. County polygons instead of centroid radii; Connecticut counties and Puerto
+10. County polygons instead of centroid radii; Connecticut counties and Puerto
    Rico in the gazetteer. (Retired NWS zones are handled: the CZ_NAME fallback
    was built in the 2026-09-05 audit fixes and unmapped rows are now counted.)
-10. A second area, to see what the pipeline does somewhere it was not tuned.
+11. A second area, to see what the pipeline does somewhere it was not tuned.
 
 ## What's blocked
 Nothing.
@@ -134,6 +160,24 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-11: **`sst_grid` stores absolute SST; the baseline lives in the
+  query.** Rejected storing anomalies: an anomaly is only meaningful against a
+  stated reference, and a table of them inherits whatever baseline the file's
+  author picked, which then propagates into findings unlabelled. Anomalies are
+  computed per cell against that cell's own calendar-month mean. Rejected the
+  box mean minus one box-wide number, which folds the seasonal cycle into the
+  departure, and rejected an unweighted cell mean, which is 4.5 C wrong
+  globally because polar cells are the most numerous and the smallest.
+- 2026-09-11: **ERSST comes from the ASCII edition, not netCDF.** Same field
+  either way; netCDF would add xarray and netCDF4 to the core import for an
+  89 x 180 grid that numpy parses in one line. Rejected also pulling a
+  ready-made index series (Nino 3.4 from PSL, the NCEI global ocean CSV): the
+  grid gives every box including the Gulf of Mexico, and a prepackaged index
+  would have fixed someone else's region and baseline for us. The cost is a
+  200 MB one-time download, which is why `fetch --sst` is opt-in.
+- 2026-09-11: **`_ArrowStream` moved from area.py to `store.ArrowStream`.**
+  It is the store's half of the no-pyarrow bridge, and ersst.py needed it too;
+  a private cross-module import would have been the alternative.
 - 2026-09-10: **sweep uses Benjamini-Yekutieli, not Hochberg.** Its family tests
   both tails of every statistic, which is negative dependence, and BH's guarantee
   needs positive. Under BH, 0.106 of null draws produced a discovery; under BY,

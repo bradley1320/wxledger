@@ -106,6 +106,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fetch", help="download and load station history and storm events")
     _add_area_flags(p)
     p.add_argument("--all-states", action="store_true", help="load Storm Events for every state")
+    # Off by default: the full ERSST record is 173 files and about 200 MB, far
+    # more than the other national sources, so it is opted into rather than
+    # arriving unannounced on a first fetch.
+    p.add_argument(
+        "--sst",
+        nargs="?",
+        type=int,
+        const=1854,
+        default=None,
+        metavar="FIRST_YEAR",
+        help="also load ERSST v5 sea surface temperature, from FIRST_YEAR (default 1854)",
+    )
     p.add_argument("--force", action="store_true", help="re-download even if the cache is fresh")
 
     p = sub.add_parser("scan", help="run detectors over an area, write candidates to the ledger")
@@ -224,6 +236,15 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     p = population.ensure_population(con, args.data_dir, force=args.force)
     how = "already current" if p["skipped"] else "loaded"
     print(f"  tract population ({p['vintage']}): {p['rows_loaded']:,} {how}")
+    if getattr(args, "sst", None) is not None:
+        from wxledger import ersst
+
+        s = ersst.ensure_sst(con, args.data_dir, first_year=args.sst, force=args.force)
+        years = s["years_loaded"]
+        span = f"{years[0]}-{years[-1]}" if years else "none"
+        print(f"  sea surface temperature ({span}): {s['rows_loaded']:,} cells loaded")
+        if s["not_published"]:
+            print(f"    {s['not_published']} not published yet")
     return 0
 
 
