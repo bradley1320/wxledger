@@ -75,11 +75,23 @@ def adjust(p_values: list[float], method: str = "bh") -> list[float]:
 
 
 def floor_factor(m: int, method: str = "bh") -> float:
-    """What the procedure multiplies the smallest p by: m for BH, m * c(m) for
-    BY. A permutation p cannot go below its floor, so floor * floor_factor is
-    the smallest q the family could ever reach. Detectors print it so a bar
-    that is arithmetically unreachable is said out loud."""
+    """What the procedure multiplies the smallest p by when it stands ALONE:
+    m for BH, m * c(m) for BY. That is the rank-1 case -- one significant test
+    among m unremarkable ones -- and it is the WORST case, not the best.
+
+    Do not call this the smallest q a family could reach; it overstates that by
+    a factor of m and can declare an attainable bar unreachable. Use
+    best_case_floor_factor for a reachability claim.
+    """
     return m * (by_constant(m) if method == "by" else 1.0)
+
+
+def best_case_floor_factor(m: int, method: str = "bh") -> float:
+    """What the smallest p becomes when EVERY test in the family sits at its
+    floor: 1 for BH, c(m) for BY. This is the right factor for "could this
+    family reach the bar at all", because a step-up procedure minimises
+    m * p_(j) / j over ranks j and that minimum is at j = m, not j = 1."""
+    return by_constant(m) if method == "by" else 1.0
 
 
 def apply_fdr(findings: list[Finding], method: str = "bh") -> list[Finding]:

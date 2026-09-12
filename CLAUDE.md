@@ -134,6 +134,34 @@ adherence measurably drops.
   any within-run title gate must call `fdr.adjust` with that same constant. Do
   not accept "false discoveries clump, so a family-wise reading must expect
   more": under a global null FDR and the chance of any rejection are equal.
+- **Completeness of a fetched year is measured in MONTHS, never in years.**
+  NOAA publishes a month early in the month AFTER it, so December of year Y
+  arrives in January of Y+1 -- by which time Y is not the current year. A
+  staleness guard keyed on `year >= today.year` therefore froze EVERY year at
+  eleven months, permanently, and as an interior hole in the record rather than
+  a short tail. `SELECT DISTINCT year` cannot tell one month from twelve.
+- **A reachability claim uses `fdr.best_case_floor_factor`, not
+  `floor_factor`.** BH and BY minimise `m * p_(j) / j` over ranks, and the
+  minimum is at j = m (every test at the floor together), giving `c(m) * floor`
+  for BY. `floor_factor` is the rank-1 case, one lone significant test among m,
+  which is m times larger. Quoting it as "the smallest q this family could
+  reach" overstates by m and can print "nothing here could have been
+  significant" over a run whose own q-values clear the bar. **sweep.py still
+  does this** -- it is pre-existing and unfixed.
+- **An index's years are not contiguous, so bound by membership not by range.**
+  A year short of one month loses its whole season; a partially published year
+  leaves a hole in the middle. `ocean.build_candidates` bounded local years by
+  min/max, admitted a year whose shifted partner was absent, and raised
+  KeyError -- which the CLI reports as the entire detector having failed.
+- **Composite on the restricted panel, not merely the chosen window.**
+  `trend._balanced_window` picks a window by counting only stations that cover
+  90 percent of it; compositing every station that overlaps rebuilds exactly
+  the roster churn it was picked to remove. Follow it with `trend._restrict`.
+  And publish the panel's SIZE, not `counts.max()`, which is the one lucky year
+  everybody reported and reads as the whole span.
+- **A composite of z-scores has no physical unit.** Its slope is station
+  standard deviations per decade. Printed bare beside an ocean index's degrees
+  C it reads as degrees and overstates the local trend by the station spread.
 - **Two warming series always co-trend, and that is not a finding.** Arkansas
   nights and the Gulf of Mexico correlate at nearly one because the century
   warmed: one fact counted twice, wearing the costume of a mechanism. Anything

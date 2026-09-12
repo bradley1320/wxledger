@@ -68,10 +68,17 @@ from wxledger.findings import Finding
 
 DETECTOR = "ocean"
 
-# The family holds positive and negative correlations for the same basin, and
-# an excess here is a deficit there: opposite directions under the null, so
-# Benjamini-Hochberg's positive-dependence condition cannot be argued. Same
-# reasoning as sweep and tracks.
+# Benjamini-Yekutieli, and the honest reason is that the dependence here cannot
+# be argued either way rather than that it is known to be negative. Each test is
+# ONE two-sided max-|r| statistic, so sign never enters a p-value and the
+# both-tails argument sweep and tracks make does not apply. The basins are
+# nested and overlapping boxes -- caribbean inside tropical_atlantic inside
+# north_atlantic, all inside global -- which is positive dependence and would
+# license BH on that axis alone. But the family also crosses local series that
+# are related by construction and in opposite directions (frost days against
+# mean daily low), and BH's PRDS condition has to hold across the WHOLE family,
+# not one axis of it. BY costs power, measured in METHOD; it is the price of not
+# asserting a dependence structure nobody has checked.
 FDR = "by"
 
 SEASONS = {"DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10, 11)}
@@ -92,9 +99,15 @@ nobody asked about -- and can report that there is none.
 **The local side.** The same annual series `trend` builds (precipitation total,
 mean daily high and low, 100 F days, frost days, 1-inch rain days), composited
 across the area's stations on the balanced window `trend` picks by stations
-times years. Each station is standardized before it joins the composite, or the
-composite would follow whichever station is wettest rather than the weather. A
-series needs at least three stations and 40 paired years.
+times years -- and then restricted to the stations covering 90 per cent of that
+window, by `trend`'s own filter. The restriction is not decoration: a window is
+chosen by counting only stations that cover it, so compositing every station
+that merely overlaps rebuilds the roster churn the window was picked to remove,
+and does it in the one series the surrogate null never randomises, where it
+cannot be paid for. Each station is standardized on that window before it joins,
+or the composite follows whichever station is wettest rather than the weather.
+A series needs at least three stations and 40 paired years. The station count
+published with a finding is the panel's size, not the count in its best year.
 
 **The ocean side.** ERSST v5 monthly anomalies over the basin's box, averaged
 by season, with December counted into the following year's winter. A season
@@ -108,7 +121,10 @@ for no reason other than that the century warmed. Testing that would be one
 fact counted twice while looking exactly like a mechanism. So the linear trend
 is removed from both and the test is on what remains -- whether the year-to-year
 departures line up. The shared trend is still reported beside every finding, as
-a description, and never carries a p-value.
+a description, and never carries a p-value. The local half of that description
+is in station standard deviations per decade, not millimetres or degrees,
+because the composite is a mean of z-scores; it is labelled as such, since
+printed bare beside the ocean's degrees C it would read as degrees.
 
 **What detrending costs.** Linear only, so slow variability survives, but not
 untouched. Measured on a sine plus a line: a swing completing two or more
@@ -157,12 +173,23 @@ Real teleconnections live in exactly that band, so this engine will miss a
 genuine one about half the time before multiplicity is charged at all. Read a
 silence here as "not demonstrated", never as "not there".
 
-**Multiple testing.** Benjamini-Yekutieli across the run's family, because the
-family holds correlations of both signs and an excess for one basin is a
-deficit for another, which is negative dependence and voids Benjamini-
-Hochberg's condition. A title names a direction only when the within-run q
-clears 0.05 AND the family's p floor could have reached it; when it could not,
-the finding says so rather than presenting the arithmetic as evidence.
+**Multiple testing.** Benjamini-Yekutieli across the run's family. Not because
+the dependence is known to be negative -- each test is one two-sided max-|r|
+statistic, so sign never enters a p-value, and the basins are nested boxes,
+which is positive dependence -- but because the family also crosses local series
+related in opposite directions by construction, and Benjamini-Hochberg's
+condition has to hold across the whole family rather than one axis of it. BY is
+the price of not asserting a dependence structure nobody has checked, and it
+costs the power measured above.
+
+A title names a direction only when the within-run q clears 0.05 AND the
+family's p floor could have reached it. The reachability figure is the rank-m
+case, every test at the floor together, which for BY is c(m) times the floor;
+the rank-1 case is m times larger and quoting it would declare an attainable
+bar unreachable. A finding that stays silent always says which of the two
+reasons applied, and prints its own q when the bar was reachable -- otherwise a
+row can carry a small p under a heading saying no link was found, with nothing
+anywhere reconciling them.
 
 **What a finding is not.** A correlation between detrended departures says two
 things move together. Nothing is randomised in the world, so a real basin link
@@ -310,8 +337,14 @@ def build_candidates(
     years_idx = np.array(sorted(common or ()), dtype=np.int64)
     if years_idx.size < MIN_OVERLAP:
         return None
-    keep = (local_years >= int(years_idx.min()) + max(OFFSETS)) & (
-        local_years <= int(years_idx.max())
+    # Membership, not bounds. The index's years need not be contiguous -- a
+    # year short of a month loses its season entirely (seasonal_index), and a
+    # partially published year leaves an interior hole -- so a range test would
+    # admit a local year whose shifted partner is missing and then raise
+    # KeyError below, killing the detector for the whole area.
+    pos = {int(y): i for i, y in enumerate(years_idx)}
+    keep = np.array(
+        [all((int(y) - off) in pos for off in OFFSETS) for y in local_years], dtype=bool
     )
     if int(keep.sum()) < MIN_OVERLAP:
         return None
@@ -322,7 +355,6 @@ def build_candidates(
         lookup = dict(zip(ys.tolist(), vs.tolist(), strict=True))
         raw[k] = [lookup[int(y)] for y in years_idx]
     channels = np.vstack([_detrend(row) for row in raw])
-    pos = {int(y): i for i, y in enumerate(years_idx)}
     take, chan_of, labels = [], [], []
     for k, s in enumerate(seasons):
         for off in OFFSETS:
@@ -380,20 +412,35 @@ def _reachable(m: int, n_sur: int) -> tuple[float, float, bool]:
     2000 draws the p floor over 216 tests capped the best attainable q at
     0.054, so no finding could ever be named, and a real one stayed hidden for
     weeks. Every engine that gates on a q now states this instead of assuming.
+
+    The factor is best_case_floor_factor, NOT floor_factor. BH and BY minimise
+    m * p_(j) / j over ranks j, and that minimum is at j = m -- every test at
+    the floor together -- giving c(m) * floor for BY. floor_factor is the
+    rank-1 case, one lone significant test among m, which is m times larger;
+    using it here would overstate the smallest reachable q by m and could
+    print "no finding could have been significant" over a run whose own stored
+    q-values sit below the bar.
     """
     floor = 1.0 / (n_sur + 1)
-    reach = floor * fdr.floor_factor(m, FDR)
+    reach = floor * fdr.best_case_floor_factor(m, FDR)
     return floor, reach, reach <= TITLE_Q
 
 
 def _co_trend(local: np.ndarray, index: np.ndarray) -> dict[str, float]:
     """The shared trend, described and never tested. Two warming series
-    co-trend by construction; a p-value here would be theatre."""
+    co-trend by construction; a p-value here would be theatre.
+
+    The local composite is a mean of per-station z-scores, so its slope is in
+    STATION STANDARD DEVIATIONS per decade and not in mm or degrees. The key
+    says so, because printed unlabelled beside the ocean's degrees C it reads
+    as degrees and overstates the local warming by whatever the station spread
+    happens to be.
+    """
     n = local.size
     x = np.arange(n, dtype=np.float64)
     return {
-        "local_slope_per_decade": float(np.polyfit(x, local, 1)[0] * 10),
-        "index_slope_per_decade": float(np.polyfit(x, index, 1)[0] * 10),
+        "local_slope_sd_per_decade": float(np.polyfit(x, local, 1)[0] * 10),
+        "index_slope_c_per_decade": float(np.polyfit(x, index, 1)[0] * 10),
     }
 
 
@@ -429,7 +476,8 @@ def local_composites(
                     years, values, breaks, element=element, min_years=min_years
                 )
                 if years.size >= min_years:
-                    members[name].append({"years": years, "values": values})
+                    # "stats" is trend._restrict's contract, which fills it in.
+                    members[name].append({"years": years, "values": values, "stats": {}})
     out: dict[str, dict[str, Any]] = {}
     for name, rows in members.items():
         if len(rows) < trend.MIN_STATIONS:
@@ -438,13 +486,19 @@ def local_composites(
         if window is None:
             continue
         lo, hi = window
+        # trend._restrict, not a hand-rolled clip. _balanced_window picks the
+        # window by counting only stations that cover 90 per cent of it, so
+        # compositing every station that merely overlaps rebuilds the roster
+        # churn the window was chosen to remove -- and does it in the one
+        # series the surrogate null never randomises, where it cannot be paid
+        # for. It also clips first, so each member is standardized over the
+        # same span rather than over its own private one.
+        panel = trend._restrict(rows, lo, hi)
         normed: list[tuple[np.ndarray, np.ndarray]] = []
-        for m in rows:
-            keep = (m["years"] >= lo) & (m["years"] <= hi)
-            ys, vs = m["years"][keep], m["values"][keep]
-            zs = _z(vs)
-            if zs is not None and ys.size >= min_years:
-                normed.append((ys, zs))
+        for m in panel:
+            zs = _z(m["values"])
+            if zs is not None:
+                normed.append((m["years"], zs))
         if len(normed) < trend.MIN_STATIONS:
             continue
         years, values, counts = trend._composite(normed, min_stations=trend.MIN_STATIONS)
@@ -452,7 +506,10 @@ def local_composites(
             out[name] = {
                 "years": years,
                 "values": values,
-                "n_stations": int(counts.max()),
+                # The panel's size, not its luckiest year: counts.max() reports
+                # the one year everyone reported and reads as the whole span.
+                "n_stations": len(normed),
+                "n_stations_min_year": int(counts.min()),
                 "window": [lo, hi],
             }
     return out
@@ -490,16 +547,28 @@ def _detail(ev: dict[str, Any]) -> str:
         f"- p = {ev['p_value']} from {ev['n_surrogates']:,} phase-randomised surrogates of "
         "the ocean index, each scored by the same best-of-candidates, so the lag search "
         "is paid for rather than hidden.",
-        f"- Both series had their linear trend removed first. Undetrended, the local series "
-        f"moves {ev['local_slope_per_decade']:+.3f} per decade and the ocean index "
-        f"{ev['index_slope_per_decade']:+.3f} C per decade; those two facts would correlate "
-        "whether or not anything connects them, which is why they are not the test.",
+        f"- Both series had their linear trend removed first. Undetrended, the local "
+        f"composite moves {ev['local_slope_sd_per_decade']:+.3f} station standard "
+        f"deviations per decade (it is a mean of z-scores, so it has no physical unit) "
+        f"and the ocean index {ev['index_slope_c_per_decade']:+.3f} C per decade; those "
+        "two facts would correlate whether or not anything connects them, which is why "
+        "they are not the test.",
     ]
     if not ev["reachable"]:
         lines.append(
             f"- The p floor here is {ev['p_floor']} and this family has {ev['n_within_run']} "
             f"tests, so the smallest q reachable is {ev['q_reachable']}, ABOVE the {TITLE_Q} "
             "bar: no finding in this run could have been significant whatever the data said."
+        )
+    elif not ev["names_direction"]:
+        # Without this the title says "no link found" over a body quoting a
+        # small p, and nothing anywhere reconciles the two.
+        lines.append(
+            f"- The title claims nothing because this p does not survive the family. "
+            f"Across {ev['n_within_run']} tests in this run, {FDR.upper()} puts it at "
+            f"q = {ev['q_within_run']}, above the {TITLE_Q} bar. The correlation is "
+            "reported because it is what the data said; it is not named because one "
+            "test of many at this p is what chance produces."
         )
     lines += [
         "",
@@ -545,6 +614,10 @@ def run(
     for r in regions:
         try:
             indices[r] = seasonal_index(con, r, baseline=baseline)
+        except ersst.RaggedBaseline:
+            # A mis-set baseline, not a coverage fact. Skipping it would report
+            # the ocean as asked and silent when it was never asked at all.
+            raise
         except ValueError:
             # No cell in the box carries every baseline year. Normal for a
             # partial load; an anomaly needs a reference or it is not one.

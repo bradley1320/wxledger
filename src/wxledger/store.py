@@ -218,7 +218,9 @@ CREATE TABLE IF NOT EXISTS sst_grid (
     year  SMALLINT NOT NULL,
     month TINYINT  NOT NULL,       -- 1-12; the current year's file is partial
     lat   DOUBLE   NOT NULL,       -- cell centre, -88 to 88 by 2
-    lon   DOUBLE   NOT NULL,       -- cell centre, -180 to 178 by 2 (file is 0..358E)
+    lon   DOUBLE   NOT NULL,       -- cell centre, -178 to 180 by 2 (file is 0..358E).
+                                   -- 180 stays 180: the conversion is lon > 180,
+                                   -- so the dateline cell is +180 and -180 never occurs.
     sst_c DOUBLE   NOT NULL
 );
 

@@ -20,7 +20,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from wxledger import ocean, store
+from wxledger import ersst, ocean, store
 
 SLOW = os.environ.get("WXLEDGER_SLOW") == "1"
 slow = pytest.mark.skipif(not SLOW, reason="set WXLEDGER_SLOW=1 to run the measurement harness")
@@ -139,6 +139,26 @@ def test_local_years_are_trimmed_rather_than_candidates_dropped():
     assert cand.cut(cand.channels).shape == (8, local.size - 1)
 
 
+def test_an_interior_gap_in_the_index_does_not_crash_the_detector():
+    """The index's years are not guaranteed contiguous: a year short of one
+    month loses that season entirely, and a partially published year leaves a
+    hole in the middle. Bounding local years by min/max admitted a year whose
+    shifted partner was missing and raised KeyError, which the CLI reports as
+    the whole detector having failed."""
+    idx = _index(n=90, first=1930)
+    holed = {}
+    for s, (ys, vs) in idx.items():
+        drop = ys != 1975  # an interior year, not an edge
+        holed[s] = (ys[drop], vs[drop])
+    cand = ocean.build_candidates(holed, np.arange(1940, 2010))
+    assert cand is not None
+    kept = np.arange(1940, 2010)[cand.local_keep]
+    # 1975 needs itself, 1976 needs 1975 as its previous year: both must go
+    assert 1975 not in kept and 1976 not in kept
+    assert 1974 in kept and 1977 in kept
+    assert cand.cut(cand.channels).shape == (8, kept.size)
+
+
 def test_the_statistic_is_the_best_candidate_signed():
     n = 60
     years = np.arange(1950, 1950 + n)
@@ -156,10 +176,17 @@ def test_reachability_is_arithmetic_not_optimism():
     """seasonality once gated titles on a q its own p floor made impossible."""
     floor, reach, ok = ocean._reachable(24, 6000)
     assert floor == pytest.approx(1 / 6001)
-    assert reach == pytest.approx(floor * 24 * sum(1 / k for k in range(1, 25)))
+    # c(m) * floor, the rank-m case where every test sits at the floor -- NOT
+    # m * c(m) * floor, which is the lone-significant-test case and is m times
+    # larger. Using the latter overstates the smallest reachable q by 24x and
+    # can print "nothing here could have been significant" over a run whose
+    # own q-values are below the bar.
+    c = sum(1 / k for k in range(1, 25))
+    assert reach == pytest.approx(floor * c)
+    assert reach != pytest.approx(floor * 24 * c)
     assert ok
     # too few draws for the same family: the engine must say so, not pretend
-    _floor2, _reach2, ok2 = ocean._reachable(24, 200)
+    _floor2, _reach2, ok2 = ocean._reachable(24, 40)
     assert not ok2
 
 
@@ -239,7 +266,10 @@ def test_seasonal_index_drops_an_incomplete_season(tmp_path):
     assert 1908 in idx["MAM"][0].tolist()
 
 
-def test_a_month_short_of_its_baseline_takes_the_whole_month_with_it(tmp_path):
+def test_a_month_short_of_its_baseline_is_refused_not_silently_dropped(tmp_path):
+    """July missing one baseline year leaves July with no climatology, and the
+    join then deletes EVERY July in the record. That used to happen quietly and
+    cost the whole JJA season; it now raises."""
     con = store.connect(tmp_path)
     rows = [
         (y, m, 0.0, -90.0, float(y))
@@ -248,9 +278,11 @@ def test_a_month_short_of_its_baseline_takes_the_whole_month_with_it(tmp_path):
         if not (y == 1902 and m == 7)  # inside the baseline this time
     ]
     con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", rows)
-    idx = ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1900, 1905))
-    assert "JJA" not in idx  # July has no climatology, so no summer survives
-    assert "MAM" in idx
+    with pytest.raises(ValueError, match="ragged"):
+        ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1900, 1905))
+    # a baseline clear of the short year is fine, and keeps all four seasons
+    idx = ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1903, 1908))
+    assert set(idx) == {"DJF", "MAM", "JJA", "SON"}
 
 
 # ------------------------------------------------------------------ contract
@@ -265,6 +297,57 @@ def test_method_and_detector_are_declared():
 def test_run_with_no_stations_returns_nothing(tmp_path):
     con = store.connect(tmp_path)
     assert ocean.run(con, _sel(stations=[])) == []
+
+
+def test_a_ragged_baseline_is_raised_not_swallowed(linked_store):
+    """run() skips a basin whose box has no fully covered cell, which is a
+    coverage fact. A ragged baseline is a mis-set parameter, and swallowing it
+    the same way would report the ocean as asked and silent when it was never
+    asked at all."""
+
+    def ragged(*_a, **_k):
+        raise ersst.RaggedBaseline("month 9 in 30 of 31 years")
+
+    monkeypatch_target = ocean
+    original = monkeypatch_target.seasonal_index
+    monkeypatch_target.seasonal_index = ragged
+    try:
+        with pytest.raises(ersst.RaggedBaseline):
+            ocean.run(
+                linked_store,
+                _sel(),
+                min_years=30,
+                n_sur=50,
+                regions=("gulf_of_mexico",),
+                baseline=BASE,
+            )
+    finally:
+        monkeypatch_target.seasonal_index = original
+
+
+def test_a_box_with_no_covered_cell_is_skipped_quietly(linked_store):
+    """The other half of that branch: a basin whose box holds no cell with a
+    complete baseline is a coverage fact, and must be skipped, not raised."""
+
+    def uncovered(*_a, **_k):
+        raise ValueError("no cells with a complete 1931-2000 baseline")
+
+    original = ocean.seasonal_index
+    ocean.seasonal_index = uncovered
+    try:
+        assert (
+            ocean.run(
+                linked_store,
+                _sel(),
+                min_years=30,
+                n_sur=50,
+                regions=("gulf_of_mexico",),
+                baseline=BASE,
+            )
+            == []
+        )
+    finally:
+        ocean.seasonal_index = original
 
 
 def test_run_without_sst_loaded_is_quiet_not_broken(tmp_path):
@@ -294,11 +377,19 @@ def _store_with_signal(tmp_path, *, coupling: float, seed: int = 0):
     for k in range(1, years.size):
         idx[k] = 0.75 * idx[k - 1] + rng.standard_normal() * 0.4
     idx += 0.004 * np.arange(years.size) + 0.25 * np.sin(np.arange(years.size) / 11.0)
+    # Each season gets its own offset and its own noise, so the four channels
+    # are correlated but NOT identical. Giving every month one value collapses
+    # the eight lag candidates to two and the best-of-eight statistic -- the
+    # detector's signature mechanism -- is never exercised.
+    season_of = {12: 0, 1: 0, 2: 0, 3: 1, 4: 1, 5: 1, 6: 2, 7: 2, 8: 2, 9: 3, 10: 3, 11: 3}
+    wobble = rng.standard_normal((4, years.size)) * 0.35
     grid = []
     for k, y in enumerate(years):
         for m in range(1, 13):
             # December drives the FOLLOWING year's DJF, so shift it forward
-            v = idx[min(k + 1, years.size - 1)] if m == 12 else idx[k]
+            base_k = min(k + 1, years.size - 1) if m == 12 else k
+            s = season_of[m]
+            v = idx[base_k] + wobble[s, base_k]
             for lat in (20.0, 26.0):
                 grid.append((int(y), m, lat, -90.0, float(v)))
     con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", grid)
@@ -318,7 +409,11 @@ def _store_with_signal(tmp_path, *, coupling: float, seed: int = 0):
             days = np.arange(np.datetime64(f"{int(y)}-01-01"), np.datetime64(f"{int(y) + 1}-01-01"))
             sid_col.append(np.full(days.size, sid))
             date_col.append(days)
-            val_col.append(np.maximum(0.0, 2.0 + wet + rng.standard_normal(days.size)))
+            # Scaled into real millimetres so 1-inch (25.4 mm) days actually
+            # occur. At ~2 mm/day the days_prcp_ge_25.4 series is all zeros,
+            # silently never builds, and the family that FDR is applied to is
+            # half the size every test here assumes.
+            val_col.append(np.maximum(0.0, (2.0 + wet + rng.standard_normal(days.size)) * 12.0))
     frame = pl.DataFrame(
         {
             "station_id": np.concatenate(sid_col),
@@ -392,6 +487,57 @@ def test_a_title_claims_a_link_only_when_the_q_supports_it(linked_store):
             assert "no link found" in f.title
 
 
+def test_a_family_of_many_is_corrected_and_the_gate_can_bite(linked_store):
+    """Every other end-to-end test runs one basin, so the family is size one
+    and Benjamini-Yekutieli is the identity -- the correction METHOD leans on
+    hardest was never exercised by any of them."""
+    found = ocean.run(
+        linked_store,
+        _sel(),
+        min_years=30,
+        n_sur=800,
+        regions=("gulf_of_mexico", "global", "caribbean"),
+        baseline=BASE,
+    )
+    assert len(found) > 1, "this test is pointless unless the family is plural"
+    m = len(found)
+    assert all(f.evidence["n_within_run"] == m for f in found)
+    # BY must actually move the numbers: every q is above its own p, and by at
+    # least the c(m) the procedure promises.
+    from wxledger import fdr as _fdr
+
+    c = _fdr.by_constant(m)
+    assert c > 1.0
+    for f in found:
+        assert f.evidence["q_within_run"] >= f.evidence["p_value"]
+    # and the run's own q-values must match the procedure applied to its p's
+    expect = _fdr.adjust([f.p_value for f in found], ocean.FDR)
+    assert [f.evidence["q_within_run"] for f in found] == [round(q, 4) for q in expect]
+
+
+def test_a_silent_title_always_says_why(null_store):
+    """A finding that fails only the multiplicity gate used to print 'no link
+    found' over a body quoting a small p, with nothing reconciling them. The
+    no-signal store is the case: the bar IS reachable, so the old code took the
+    unreachable branch and explained nothing at all."""
+    found = ocean.run(
+        null_store,
+        _sel(),
+        min_years=30,
+        n_sur=800,
+        regions=("gulf_of_mexico", "global"),
+        baseline=BASE,
+    )
+    assert all(f.evidence["reachable"] for f in found), "the bar must be reachable here"
+    quiet = [f for f in found if not f.evidence["names_direction"]]
+    assert quiet, "expected at least one finding the family declines to name"
+    for f in quiet:
+        assert "no link found" in f.title
+        assert "does not survive the family" in f.detail, f.detail
+        # the q itself must appear, not merely prose about it
+        assert str(f.evidence["q_within_run"]) in f.detail, f.detail
+
+
 def test_an_unreachable_family_never_names_a_direction(linked_store):
     """Too few surrogates for the family size: every title must stay silent
     and the detail must say the bar was arithmetically out of reach."""
@@ -399,11 +545,12 @@ def test_an_unreachable_family_never_names_a_direction(linked_store):
         linked_store,
         _sel(),
         min_years=30,
-        n_sur=30,
+        n_sur=10,
         regions=("gulf_of_mexico", "global"),
         baseline=BASE,
     )
     assert found
+    assert not any(f.evidence["reachable"] for f in found)
     assert not any(f.evidence["names_direction"] for f in found)
     assert any("whatever the data said" in f.detail for f in found)
 
@@ -459,7 +606,10 @@ def test_null_calibration():
     is non-zero because detrending both sides is the design's load-bearing
     step and a calibration on flat series would never exercise it.
     """
-    draws = int(os.environ.get("WXLEDGER_DRAWS", "400"))
+    # The default IS what METHOD quotes. A smaller default would mean the
+    # committed harness could not reproduce the published figure, and at 400
+    # draws the interval is wide enough to sit either side of nominal.
+    draws = int(os.environ.get("WXLEDGER_DRAWS", "1200"))
     n_sur = int(os.environ.get("WXLEDGER_SUR", "1000"))
     phis = (0.0, 0.3, 0.6, 0.85)
     tally = {phi: [0, 0] for phi in phis}
@@ -485,7 +635,15 @@ def test_null_calibration():
         wlo, whi = _wilson(k, m)
         print(f"  local lag-1 {phi}: {k}/{m} = {k / m:.4f} [{wlo:.4f}, {whi:.4f}]")
     print(f"mean p {np.mean(ps):.4f} (0.5 under a well-calibrated null)")
+    # Two gates, because the first one alone is nearly toothless: a Wilson
+    # LOWER bound below 0.075 still passes at a true rate of 0.10 when the
+    # sample is small. The upper bound is what actually bounds the damage.
     assert lo <= 0.075, (lo, hi)
+    assert hi <= 0.085, (lo, hi)
+    # Mean p is the shape of the null, not just its tail, and it is the
+    # statistic that exposed the independent-surrogate bug (0.60 against 0.50)
+    # while the tail rate still looked survivable.
+    assert 0.45 <= float(np.mean(ps)) <= 0.55, float(np.mean(ps))
 
 
 @slow

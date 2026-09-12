@@ -49,6 +49,22 @@ believes it.*
   common-year intersection that deleted every candidate when one December put
   winter a year behind. Final: **0.0608 [0.0487, 0.0758]**, mean p 0.4986.
 
+- 2026-09-12: 90-agent adversarial review of the ERSST + ocean diff, nine
+  lenses, three verifiers per finding, 26 confirmed and 1 refuted. Fixed: the
+  month-vs-year staleness bug that froze every ERSST year at eleven months
+  forever; the KeyError that bug then triggered in `build_candidates`, which
+  killed the whole detector; `_reachable` overstating the smallest reachable q
+  by a factor of m; a silent title that never said why; the unbalanced
+  composite (`trend._restrict` was never applied); `n_stations` reporting its
+  luckiest year; a z-score slope printed as though it were degrees; and a
+  calibration harness whose committed default could not reproduce the numbers
+  METHOD published. Review also caught that the test fixture's precipitation
+  never reached 25.4 mm, so `days_prcp_ge_25.4` silently never built and every
+  claim about FDR coverage rested on a family of two.
+  After the fixes the Van Buren tmin/Gulf lead STRENGTHENED -- r +0.370 to
+  +0.403, p 0.0073 to 0.0028 -- because dropping short-record stations removed
+  roster churn from the composite. Still q 0.257, still unnamed.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -161,12 +177,19 @@ q 0.05, all from scan; none survived review.*
    than more draws (the p floor is not the binding constraint -- q reachable is
    0.0151), or a longer local record, or seasonal local series so the summer
    question is asked directly instead of through an annual mean.
-9. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
+   overstates it by a factor of m.** Found by the 2026-09-12 review of a
+   different module; pre-existing and deliberately left out of that diff.
+   `fdr.best_case_floor_factor` now exists and is what a reachability claim
+   should use. Check whether sweep's census finding has ever printed the
+   "no finding could have been significant" sentence over a run that could in
+   fact have reached the bar, and fix the wording either way.
+10. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
-10. County polygons instead of centroid radii; Connecticut counties and Puerto
+11. County polygons instead of centroid radii; Connecticut counties and Puerto
    Rico in the gazetteer. (Retired NWS zones are handled: the CZ_NAME fallback
    was built in the 2026-09-05 audit fixes and unmapped rows are now counted.)
-11. A second area, to see what the pipeline does somewhere it was not tuned.
+12. A second area, to see what the pipeline does somewhere it was not tuned.
 
 ## What's blocked
 Nothing.

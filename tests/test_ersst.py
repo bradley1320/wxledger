@@ -160,6 +160,35 @@ def test_named_region_and_bad_inputs(tmp_path):
         ersst.regional_series(con, "nino34", baseline=(2000, 2000))
 
 
+def test_a_baseline_holding_a_partial_year_is_refused(tmp_path):
+    """An unpublished September leaves September with no climatology, and the
+    join then drops every September in the record -- 172 years, not one. Louder
+    than a silent hole in the middle of the series."""
+    con = store.connect(tmp_path)
+    for year, months in ((2000, 12), (2001, 12), (2002, 8)):
+        g = _blank(months=months)
+        for m in range(1, months + 1):
+            _at(g, m, 0.0, 20.0, 27.0)
+        ersst.load_file(con, _asc(tmp_path, g, f"{year}.asc"), year)
+    with pytest.raises(ValueError, match="ragged"):
+        ersst.regional_series(con, (-5, 5, 15, 25), baseline=(2000, 2002))
+    # ...and a baseline that stops short of the partial year is fine
+    ok = ersst.regional_series(con, (-5, 5, 15, 25), baseline=(2000, 2001))
+    assert set(ok["month"].to_list()) == set(range(1, 13))
+
+
+def test_longitude_runs_to_positive_180_not_negative(tmp_path):
+    """The schema comment used to say -180..178; the conversion is `lon > 180`,
+    so the dateline cell stays at +180 and -180 never occurs."""
+    con = store.connect(tmp_path)
+    g = _blank()
+    _at(g, 1, 0.0, 180.0, 28.0)
+    _at(g, 1, 0.0, 182.0, 26.0)
+    ersst.load_file(con, _asc(tmp_path, g), 2000)
+    lons = [r[0] for r in con.execute("SELECT DISTINCT lon FROM sst_grid ORDER BY lon").fetchall()]
+    assert lons == [-178.0, 180.0]
+
+
 def test_every_named_region_is_a_well_formed_box():
     for name, (lat_min, lat_max, lon_min, lon_max) in ersst.REGIONS.items():
         assert lat_min < lat_max, name
@@ -170,11 +199,14 @@ def test_every_named_region_is_a_well_formed_box():
 # --------------------------------------------------------------- ensure_sst
 
 
-def _fake_downloads(monkeypatch, tmp_path, *, missing=()):
-    """Serve a one-cell year file for any year not in `missing`."""
-    g = _blank()
-    _at(g, 1, 0.0, 20.0, 27.0)
-    src = _asc(tmp_path, g, "src.asc")
+def _fake_downloads(monkeypatch, tmp_path, *, missing=(), months=12, partial=None):
+    """Serve a one-cell year file for any year not in `missing`.
+
+    Twelve months by default, because a settled year HAS twelve and staleness
+    is judged on months: a fixture serving one month would make every year
+    permanently incomplete and every test here meaningless. `partial` overrides
+    the count per year, which is how the current year behaves in reality.
+    """
     fetched = []
 
     def fake(url, dest, client=None):
@@ -184,24 +216,69 @@ def _fake_downloads(monkeypatch, tmp_path, *, missing=()):
             raise httpx.HTTPStatusError(
                 "404", request=httpx.Request("GET", url), response=httpx.Response(404)
             )
+        n = (partial or {}).get(year, months)
+        g = _blank(months=n)
+        for m in range(1, n + 1):
+            _at(g, m, 0.0, 20.0, 27.0)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(src.read_bytes())
+        dest.write_bytes(_asc(tmp_path, g, f"src{year}.asc").read_bytes())
 
     monkeypatch.setattr(ersst, "download_file", fake)
     return fetched
 
 
-def test_ensure_skips_loaded_years_but_always_refetches_the_current_one(tmp_path, monkeypatch):
+def test_ensure_skips_complete_years_and_refetches_an_incomplete_one(tmp_path, monkeypatch):
     con = store.connect(tmp_path)
-    fetched = _fake_downloads(monkeypatch, tmp_path)
+    fetched = _fake_downloads(monkeypatch, tmp_path, partial={2026: 8})
     today = dt.date(2026, 9, 11)
     first = ersst.ensure_sst(con, tmp_path, first_year=2024, today=today)
     assert first["years_loaded"] == [2024, 2025, 2026]
     second = ersst.ensure_sst(con, tmp_path, first_year=2024, today=today)
-    # the settled years are skipped; the growing one is not
+    # the whole years are skipped; the one still short of twelve months is not
     assert second["years_loaded"] == [2026]
     assert fetched == [2024, 2025, 2026, 2026]
-    assert second["rows_total"] == 3
+    assert second["rows_total"] == 12 + 12 + 8
+    assert second["incomplete"] == [(2026, 8)]
+
+
+def test_a_partial_year_is_completed_after_the_calendar_rolls_over(tmp_path, monkeypatch):
+    """NOAA publishes a month early in the month AFTER it, so December of year
+    Y arrives in January of Y+1 -- by which time Y is no longer the current
+    year. Keying staleness on the year froze EVERY year at eleven months,
+    permanently, and as an interior hole rather than a short tail."""
+    con = store.connect(tmp_path)
+    server = {2024: 12, 2025: 8}  # 2025 is mid-year when we first look
+
+    def fake(url, dest, client=None):
+        year = int(url.rsplit(".", 2)[-2])
+        if year not in server:
+            raise httpx.HTTPStatusError(
+                "404", request=httpx.Request("GET", url), response=httpx.Response(404)
+            )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        g = _blank(months=server[year])
+        for m in range(1, server[year] + 1):
+            _at(g, m, 0.0, 20.0, 27.0)
+        dest.write_bytes(_asc(tmp_path, g, f"s{year}.asc").read_bytes())
+
+    monkeypatch.setattr(ersst, "download_file", fake)
+
+    def months():
+        return dict(
+            con.execute("SELECT year, count(DISTINCT month) FROM sst_grid GROUP BY year").fetchall()
+        )
+
+    ersst.ensure_sst(con, tmp_path, first_year=2024, today=dt.date(2025, 9, 12))
+    assert months() == {2024: 12, 2025: 8}
+    # the calendar rolls over and NOAA finishes 2025; 2025 is no longer current
+    server[2025] = 12
+    out = ersst.ensure_sst(con, tmp_path, first_year=2024, today=dt.date(2026, 1, 5))
+    assert months()[2025] == 12, "a settled-looking year must still be completed"
+    assert 2025 in out["refetched_partial"]
+    assert out["not_published"] == [2026]
+    # and a whole year is not re-downloaded once it is whole
+    again = ersst.ensure_sst(con, tmp_path, first_year=2024, today=dt.date(2026, 1, 6))
+    assert 2025 not in again["years_loaded"] and 2024 not in again["years_loaded"]
 
 
 def test_ensure_tolerates_a_current_year_not_published_yet(tmp_path, monkeypatch):

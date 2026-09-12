@@ -29,8 +29,13 @@ What the file holds, each trap handled at load:
   mean for January 2020 is 14.07 C against 18.52 C weighted, because the
   polar rows are the most numerous and the smallest. Every aggregate in this
   module weights; anything added later must too.
-- The current year's file is partial -- it holds only the months published so
-  far -- so it is re-fetched on every run while older years are skipped.
+- A year's file is partial until NOAA has published all of it, and a month
+  appears early in the month AFTER it -- so December of a year arrives in
+  January of the next one. Completeness is therefore tracked in MONTHS, not
+  years: any year holding fewer than twelve is re-fetched on every run until
+  it is whole. Keying on the year alone froze every year at eleven months,
+  permanently and as an interior hole rather than a short tail, because by the
+  time December was published the year was no longer the current one.
 
 This is raw ERSST, which is NOT NOAA's published "global ocean" headline.
 Checked against NOAAGlobalTemp v6's own monthly ocean series (aravg, which is
@@ -89,6 +94,16 @@ REGIONS = {
     "north_atlantic": (0.0, 60.0, -80.0, -5.0),
     "nino34": (-5.0, 5.0, -170.0, -120.0),
 }
+
+
+class RaggedBaseline(ValueError):
+    """The baseline holds a calendar month in some years and not others.
+
+    Its own type because it is a configuration mistake, not a coverage fact: a
+    caller that skips regions whose box has no fully covered cell must NOT also
+    skip this one, or a mis-set baseline reads as "the ocean was asked and had
+    nothing to say".
+    """
 
 
 def filename(year: int) -> str:
@@ -172,27 +187,38 @@ def ensure_sst(
 ) -> dict[str, object]:
     """Load every published year from first_year on, skipping those already in.
 
-    The newest year is always re-fetched: its file grows by a month at a time,
-    and a partial year already loaded would otherwise freeze at whatever month
-    it held when it was first read. A 404 on it is normal in January.
+    A year is skipped only when all TWELVE of its months are in the store, not
+    merely because the year appears. Presence is not completeness here and the
+    difference is permanent: NOAA publishes a month early in the month after
+    it, so December of year Y arrives in January of Y+1, by which time Y is no
+    longer the current year. A guard that re-fetched only the current calendar
+    year therefore froze every year at eleven months, and froze whatever the
+    store happened to hold when the calendar last rolled over -- silently, and
+    as an interior hole in the record rather than a short tail. An incomplete
+    year is re-fetched on every run until the server has all of it.
+
+    A 404 is tolerated only for a year that may legitimately not exist yet.
     """
     today = today or dt.date.today()
     last_year = today.year
-    loaded_years = {r[0] for r in con.execute("SELECT DISTINCT year FROM sst_grid").fetchall()}
-    rows, years, missing = 0, [], []
+    have = dict(
+        con.execute("SELECT year, count(DISTINCT month) FROM sst_grid GROUP BY year").fetchall()
+    )
+    rows, years, missing, partial = 0, [], [], []
     for year in range(first_year, last_year + 1):
-        stale = force or year >= last_year or year not in loaded_years
-        if not stale:
+        months = int(have.get(year, 0))
+        if months == 12 and not force:
             continue
+        if months:
+            partial.append(year)
         dest = raw_dir(data_dir, "ersst") / filename(year)
-        if force or year >= last_year or not dest.exists():
-            try:
-                download_file(BASE + filename(year), dest, client=client)
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 404 and year >= last_year:
-                    missing.append(year)  # not published yet; normal early in a year
-                    continue
-                raise
+        try:
+            download_file(BASE + filename(year), dest, client=client)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404 and year >= last_year:
+                missing.append(year)  # not published yet; normal early in a year
+                continue
+            raise
         rows += load_file(con, dest, year)
         years.append(year)
     total = con.execute("SELECT count(*) FROM sst_grid").fetchone()[0]
@@ -205,11 +231,22 @@ def ensure_sst(
             rows_loaded=rows,
             note=f"{len(years)} year file(s); ocean cells only, land dropped at parse",
         )
+    short = [
+        (y, int(n))
+        for y, n in con.execute(
+            "SELECT year, count(DISTINCT month) FROM sst_grid GROUP BY year "
+            "HAVING count(DISTINCT month) < 12 ORDER BY year"
+        ).fetchall()
+    ]
     return {
         "years_loaded": years,
         "rows_loaded": rows,
         "rows_total": total,
         "not_published": missing,
+        "refetched_partial": partial,
+        # Still short after this run: the newest year legitimately, anything
+        # else because the server does not have those months either.
+        "incomplete": short,
         "skipped": not years,
     }
 
@@ -246,6 +283,30 @@ def regional_series(
     first, last = baseline
     if first > last:
         raise ValueError(f"baseline {baseline} runs backwards")
+    # A RAGGED baseline is refused rather than tolerated. The climatology below
+    # needs a calendar month present in every baseline year, so a month that is
+    # short even one year gets no normal and the join then drops that month
+    # from the WHOLE series -- all 172 years, not just the short one, silently,
+    # and as a hole in the middle rather than a short tail. The usual cause is
+    # a baseline running into the newest year, whose last months are not
+    # published yet. Note the test is raggedness, not twelve-ness: a store
+    # holding only January for every year is perfectly well formed.
+    counts = con.execute(
+        "SELECT month, count(DISTINCT year) FROM sst_grid "
+        "WHERE year BETWEEN ? AND ? GROUP BY month ORDER BY month",
+        [first, last],
+    ).fetchall()
+    if counts:
+        full = max(int(n) for _m, n in counts)
+        short = [(int(m), int(n)) for m, n in counts if int(n) < full]
+        if short:
+            named = ", ".join(f"month {m} in {n} of {full} years" for m, n in short[:4])
+            raise RaggedBaseline(
+                f"baseline {first}-{last} is ragged ({named}); the short months would "
+                "be dropped from the whole series, not just from the years missing "
+                "them. Use a baseline that ends before the newest year, or finish "
+                "loading it."
+            )
     lon_sql, lon_args = _lon_predicate(lon_min, lon_max)
     sql = f"""
     WITH box AS (
