@@ -162,6 +162,26 @@ adherence measurably drops.
 - **A composite of z-scores has no physical unit.** Its slope is station
   standard deviations per decade. Printed bare beside an ocean index's degrees
   C it reads as degrees and overstates the local trend by the station spread.
+- **`str.capitalize()` lowercases every letter after the first.** A published
+  ocean title read "Summer (jja) mean daily low ... gulf of mexico". Uppercase
+  the first character by hand, and name regions from a table.
+- **Land and ocean must name a winter the same way.** Both put December in the
+  FOLLOWING year's DJF. If one side ever used the calendar year, every winter
+  lag candidate would align a year off: the lag reads backwards and the output
+  stays perfectly plausible. `test_land_and_ocean_name_a_winter_the_same_way`
+  pins it; do not delete it.
+- **Two reachability figures, not one.** Rank-m (`best_case_floor_factor`) says
+  whether ANY finding could be named, and gates the title. Rank-1
+  (`floor_factor`) says whether a LONE genuine link could be, which is the
+  realistic case. A family of 96 at 6,000 fixed draws passed the first and
+  failed the second: "reachable", yet no single real signal could ever be
+  named. An adaptive null -- discard and redraw, never top up -- fixes it.
+- **Van Buren cannot build a daytime-high composite of 40 years.** TMAX has 16
+  stations after the break screen, but the balanced window lands on 1993-2025
+  with a panel of 3, so `tmax_mean` is dropped. That is the one series that
+  could separate "Gulf moisture keeps nights warm" from "one warm air mass heats
+  everything", so no ocean result for this area can make that distinction. Do
+  not lower MIN_OVERLAP to get it back; use a larger area.
 - **Two warming series always co-trend, and that is not a finding.** Arkansas
   nights and the Gulf of Mexico correlate at nearly one because the century
   warmed: one fact counted twice, wearing the costume of a mechanism. Anything

@@ -58,6 +58,7 @@ ocean did this".
 
 from __future__ import annotations
 
+import calendar
 from typing import Any
 
 import duckdb
@@ -86,7 +87,41 @@ SEASONS = {"DJF": (12, 1, 2), "MAM": (3, 4, 5), "JJA": (6, 7, 8), "SON": (9, 10,
 OFFSETS = (0, 1)
 BASELINE = (1901, 2000)
 MIN_OVERLAP = 40  # years of paired data before a correlation is worth a null
-N_SUR = 6000  # see _reachable: BY over this family needs a p floor well under 0.05/m
+# The null is adaptive, in exactly sweep's pattern: every test gets N_SUR_START
+# draws, and a test still beyond all but MIN_HITS of them is thrown away and
+# redrawn four times larger, up to N_SUR_MAX. Redrawn, never topped up: the
+# sample the p is finally computed on is then independent of the decision to
+# draw it, so conditional on its size it is an ordinary Monte Carlo p, with none
+# of the optimism of a test that keeps sampling until it likes the answer.
+#
+# Why it had to become adaptive. Seasonal series quadruple the family, and a
+# LONE genuine link -- the realistic case, one real signal among many nulls --
+# sits at rank 1, where BY needs p below 0.05 / (m * c(m)). At m = 96 that is
+# 1.0e-4, under the 1.7e-4 floor of the 6,000 fixed draws this used before: no
+# single real link could have been named, however strong it was.
+N_SUR_START = 2_000
+N_SUR_MAX = 512_000
+MIN_HITS = 20
+
+# Seasonal local series. Means and totals only: a season's threshold day-count
+# is structurally zero in the wrong season (100 F days in winter, frost days in
+# summer), carries no variance, and would only be dropped.
+SEASONAL_BASE = ("prcp_total", "tmax_mean", "tmin_mean")
+# Share of a season's days a station-season needs, matching trend's annual bars
+# exactly (355 of 365 for precipitation, 330 of 365 for temperature).
+SEASON_COVERAGE = {"PRCP": 355 / 365, "TMAX": 330 / 365, "TMIN": 330 / 365}
+SEASON_WORD = {"DJF": "winter", "MAM": "spring", "JJA": "summer", "SON": "autumn"}
+# How a basin is named in a published title. str.capitalize() would lowercase
+# everything after the first letter, which is how a title came to read
+# "Summer (jja) ... gulf of mexico".
+REGION_NAME = {
+    "global": "global",
+    "gulf_of_mexico": "Gulf of Mexico",
+    "caribbean": "Caribbean",
+    "tropical_atlantic": "tropical Atlantic",
+    "north_atlantic": "North Atlantic",
+    "nino34": "Nino 3.4",
+}
 TITLE_Q = 0.05
 SST_FIRST_YEAR = 1880  # before this ERSST is interpolation; see ersst.py
 
@@ -108,6 +143,17 @@ cannot be paid for. Each station is standardized on that window before it joins,
 or the composite follows whichever station is wettest rather than the weather.
 A series needs at least three stations and 40 paired years. The station count
 published with a finding is the panel's size, not the count in its best year.
+
+Beside every annual series sit its four seasons: precipitation total and mean
+daily high and low, averaged over December-February, March-May, June-August and
+September-November. A winter is named for its January on land exactly as on the
+ocean -- December 1999 belongs to DJF 2000 on both sides -- because if the two
+ever disagreed, every winter candidate would align a year off and the lag would
+read backwards while still looking plausible. Seasonal threshold day-counts are
+left out: 100 F days in winter and frost days in summer are zero every year and
+carry nothing. A season needs the same share of its days a year does (355 of 365
+for precipitation, 330 of 365 for temperature), and a season in the current year
+is never read as finished.
 
 **The ocean side.** ERSST v5 monthly anomalies over the basin's box, averaged
 by season, with December counted into the following year's winter. A season
@@ -154,12 +200,22 @@ independently instead -- which also destroys the candidates' relationships with
 each other, and so inflates a maximum taken over them -- put the mean p at 0.60
 where a calibrated null gives 0.50.
 
+**How many draws.** Adaptive, in `sweep`'s pattern. Every test gets 2,000, and a
+test still beyond all but 20 of them has its whole sample discarded and redrawn
+four times larger, up to 512,000. Discarded rather than topped up, so the sample
+the p is finally computed on is independent of the decision to draw it. The
+count is therefore not fixed, and is published on every finding. It had to
+become adaptive when the seasons were added: at the fixed 6,000 draws used
+before, a family of 96 could never name a single genuine link standing alone,
+however strong it was, because BY's rank-1 bar sat below the p floor.
+
 **Measured calibration.** 1,200 draws with no link planted, an ocean-like basin
 (persistent, trending, multidecadal, its four seasons sharing most of their
 variance) against an independently generated local series carrying its own
-memory and its own trend: **73 rejections at p < 0.05, 0.0608 [0.0487,
-0.0758]**, mean p 0.4986. By the local series' lag-1 memory: 0.0433 at 0.0,
-0.0600 at 0.3, 0.0700 at 0.6 and 0.0700 at 0.85. That rise is the honest
+memory and its own trend, through the production null exactly (2,000 draws
+escalating to 512,000): **72 rejections at p < 0.05, 0.0600 [0.0479, 0.0749]**,
+mean p 0.4982. By the local series' lag-1 memory: 0.0400 at 0.0, 0.0600 at 0.3,
+0.0700 at 0.6 and 0.0700 at 0.85. That rise is the honest
 residual -- only the ocean side is randomised, so the local series' own memory
 is not fully paid for, and against a strongly autocorrelated local series this
 engine is mildly anti-conservative. The basin is not generated by phase
@@ -167,8 +223,11 @@ randomisation, or a null built the way the test randomises would be calibrated
 by construction and prove nothing.
 
 **Measured power, and what a silence means.** With a link planted, the share
-found at p < 0.05: at a median observed correlation of 0.27, **0.200 [0.118,
-0.318]**; at 0.34, **0.517 [0.393, 0.638]**; at 0.45, **0.850 [0.739, 0.919]**.
+found at p < 0.05: at a median observed correlation of 0.27, **0.217 [0.131,
+0.336]**; at 0.34, **0.550 [0.425, 0.669]**; at 0.45, **0.850 [0.739, 0.919]**.
+The power probe runs with escalation off, which cannot change any of those
+answers: escalation only fires below p = 21/2001, where the p < 0.05 decision is
+already made.
 Real teleconnections live in exactly that band, so this engine will miss a
 genuine one about half the time before multiplicity is charged at all. Read a
 silence here as "not demonstrated", never as "not there".
@@ -183,13 +242,22 @@ the price of not asserting a dependence structure nobody has checked, and it
 costs the power measured above.
 
 A title names a direction only when the within-run q clears 0.05 AND the
-family's p floor could have reached it. The reachability figure is the rank-m
-case, every test at the floor together, which for BY is c(m) times the floor;
-the rank-1 case is m times larger and quoting it would declare an attainable
-bar unreachable. A finding that stays silent always says which of the two
-reasons applied, and prints its own q when the bar was reachable -- otherwise a
-row can carry a small p under a heading saying no link was found, with nothing
-anywhere reconciling them.
+family's p floor could have reached it. Two reachability figures are published,
+because they answer different questions. The rank-m figure, every test at the
+floor together, is c(m) times the floor for BY: it decides whether any finding
+could have been named, and it gates the title. The rank-1 figure is m times
+larger: it is whether a single genuine link standing alone among nulls could
+have been, which is the realistic case -- and a family can pass the first while
+failing the second. A finding that stays silent says every reason that applied,
+and prints its own q when the bar was reachable; otherwise a row can carry a
+small p under a heading saying no link was found, with nothing anywhere
+reconciling them.
+
+Adding the seasons roughly triples the family, and every test in it is paid for.
+That cuts both ways. A signal carried by a season is diluted in an annual mean
+and gains from being asked directly -- and several seasons carrying one signal
+together is exactly what a step-up procedure rewards. A signal that is genuinely
+annual now shares its correction with seasonal questions it did not need.
 
 **What a finding is not.** A correlation between detrended departures says two
 things move together. Nothing is randomised in the world, so a real basin link
@@ -381,49 +449,82 @@ def _best_lag(local_z: np.ndarray, cand: Candidates) -> tuple[float, int]:
 
 
 def _null_p(
-    local_z: np.ndarray, cand: Candidates, observed: float, *, n_sur: int, seed: int
+    local_z: np.ndarray,
+    cand: Candidates,
+    observed: float,
+    *,
+    n_start: int,
+    seed: int,
+    n_max: int | None = None,
+    min_hits: int = MIN_HITS,
 ) -> tuple[float, int]:
-    """(two-sided p, draws). The OCEAN is randomised, not the local series:
-    the null being rejected is "this basin's departures are unrelated to this
-    place's", and randomising the side whose structure is better understood
-    keeps the local series' own oddities out of the null.
+    """(two-sided p, the draw count that p was computed on). The OCEAN is
+    randomised, not the local series: the null being rejected is "this basin's
+    departures are unrelated to this place's", and randomising the side whose
+    structure is better understood keeps the local series' own oddities out.
 
     One phase screen per draw, shared across the basin's seasons, then cut into
     candidates exactly as the observation was -- so every draw is scored by the
     same best-of-eight, and the eight stay as correlated with each other in the
     null as they are in the data.
+
+    Adaptive, in sweep's pattern: n_start draws, and while fewer than min_hits
+    of them reach the observed statistic the whole sample is DISCARDED and
+    redrawn four times larger, up to n_max. Discarding rather than topping up is
+    what keeps the p honest -- the final sample is independent of the decision
+    to draw it. The generator is not reset between passes, so each redraw is a
+    fresh sample. n_max None means a fixed-size null of n_start.
     """
+    cap = n_start if n_max is None else max(n_max, n_start)
     rng = np.random.default_rng(seed)
     n = local_z.size
     target = abs(observed)
-    hits = 0
-    for _ in range(n_sur):
-        sur = surrogate.phase_randomize(cand.channels, rng)
-        r = _row_z(_row_detrend(cand.cut(sur))) @ local_z / n
-        if float(np.abs(r).max()) >= target:
-            hits += 1
-    return (1 + hits) / (n_sur + 1), n_sur
+    size = n_start
+    while True:
+        hits = 0
+        for _ in range(size):
+            sur = surrogate.phase_randomize(cand.channels, rng)
+            r = _row_z(_row_detrend(cand.cut(sur))) @ local_z / n
+            if float(np.abs(r).max()) >= target:
+                hits += 1
+        if hits >= min_hits or size >= cap:
+            return (1 + hits) / (size + 1), size
+        size = min(cap, size * 4)
 
 
-def _reachable(m: int, n_sur: int) -> tuple[float, float, bool]:
-    """(p floor, smallest reachable q, is the bar reachable).
+def _reachable(m: int, n_max: int) -> dict[str, float | bool]:
+    """Two reachability figures, at the finest p floor any test could reach.
+
+    q_best is the rank-m case and gates naming: could ANY finding in this
+    family have cleared the bar. q_lone is the rank-1 case: could a single
+    genuine link standing alone among m nulls have cleared it. They differ by a
+    factor of m, and it is the second that decides whether a real, isolated
+    signal can ever be named -- a family can pass the first and fail the
+    second, and then "reachable" is true in a way that helps nobody.
 
     seasonality once carried a title gate that arithmetic made impossible: at
     2000 draws the p floor over 216 tests capped the best attainable q at
     0.054, so no finding could ever be named, and a real one stayed hidden for
     weeks. Every engine that gates on a q now states this instead of assuming.
 
-    The factor is best_case_floor_factor, NOT floor_factor. BH and BY minimise
-    m * p_(j) / j over ranks j, and that minimum is at j = m -- every test at
-    the floor together -- giving c(m) * floor for BY. floor_factor is the
-    rank-1 case, one lone significant test among m, which is m times larger;
-    using it here would overstate the smallest reachable q by m and could
-    print "no finding could have been significant" over a run whose own stored
-    q-values sit below the bar.
+    Which figure is which matters. BH and BY minimise m * p_(j) / j over ranks
+    j; the minimum is at j = m -- every test at the floor together -- giving
+    c(m) * floor for BY. That is q_best, and the only honest basis for "no
+    finding could have been significant". floor_factor is the rank-1 case, m
+    times larger, and it is q_lone. Gating on the rank-1 figure printed that
+    sentence over runs whose own q-values sat below the bar; reporting only the
+    rank-m figure would hide that a lone real signal may be unnameable.
     """
-    floor = 1.0 / (n_sur + 1)
-    reach = floor * fdr.best_case_floor_factor(m, FDR)
-    return floor, reach, reach <= TITLE_Q
+    floor = 1.0 / (n_max + 1)
+    best = floor * fdr.best_case_floor_factor(m, FDR)
+    lone = floor * fdr.floor_factor(m, FDR)
+    return {
+        "p_floor": floor,
+        "q_best": best,
+        "q_lone": lone,
+        "reachable": best <= TITLE_Q,
+        "lone_reachable": lone <= TITLE_Q,
+    }
 
 
 def _co_trend(local: np.ndarray, index: np.ndarray) -> dict[str, float]:
@@ -447,8 +548,88 @@ def _co_trend(local: np.ndarray, index: np.ndarray) -> dict[str, float]:
 # ------------------------------------------------------------- the local side
 
 
+def _season_days(season: str, season_year: int) -> int:
+    """Days in one named season. DJF spans December of the year before, and
+    carries February 29 when its season_year is a leap year."""
+    if season == "DJF":
+        return 31 + 31 + (29 if calendar.isleap(season_year) else 28)
+    return {"MAM": 92, "JJA": 92, "SON": 91}[season]
+
+
+def _seasonal(
+    con: duckdb.DuckDBPyConnection, station_id: str, element: str, *, current_year: int
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Every seasonal series of one element for one station:
+    name -> (season_years, values), complete seasons only.
+
+    A DJF is named for its January -- December 1999 belongs to DJF 2000 --
+    EXACTLY as seasonal_index names the ocean's. If the two conventions ever
+    disagree, every winter candidate is aligned a year off: the lag reads
+    backwards and the output still looks perfectly plausible. Seasons in the
+    current year or later are dropped, as trend drops the current year, so a
+    season still in progress is never read as a finished one. daily_obs has no
+    primary key, so a duplicated date is averaged first, as trend does.
+    """
+    bases = [b for b in SEASONAL_BASE if trend.SERIES[b]["element"] == element]
+    if not bases:
+        return {}
+    res = con.execute(
+        """
+        SELECT
+            CASE WHEN month(date) = 12 THEN year(date) + 1 ELSE year(date) END AS sy,
+            CASE WHEN month(date) IN (12, 1, 2) THEN 'DJF'
+                 WHEN month(date) IN (3, 4, 5) THEN 'MAM'
+                 WHEN month(date) IN (6, 7, 8) THEN 'JJA'
+                 ELSE 'SON' END AS season,
+            count(*) AS n,
+            CAST(sum(value) AS DOUBLE) AS total,
+            CAST(avg(value) AS DOUBLE) AS mean
+        FROM (
+            SELECT date, avg(value) AS value FROM daily_obs
+            WHERE station_id = $sid AND element = $el AND NOT isnan(value)
+            GROUP BY date
+        )
+        GROUP BY 1, 2 ORDER BY 1, 2
+        """,
+        {"sid": station_id, "el": element},
+    ).fetchnumpy()
+    sy = np.asarray(res["sy"], dtype=int)
+    season = np.asarray(res["season"]).astype(str)
+    n_days = np.asarray(res["n"], dtype=int)
+    need = np.array(
+        [
+            int(SEASON_COVERAGE[element] * _season_days(s, int(y)))
+            for s, y in zip(season, sy, strict=True)
+        ],
+        dtype=int,
+    )
+    complete = (n_days >= need) & (sy < current_year)
+    out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for base in bases:
+        column = "total" if trend.SERIES[base]["stat"] == "sum" else "mean"
+        values = np.asarray(res[column], dtype=float)
+        for name in SEASONS:
+            keep = complete & (season == name)
+            out[f"{base}_{name}"] = (sy[keep], values[keep])
+    return out
+
+
+def _label(series: str) -> str:
+    """The reader's name for a series, annual or seasonal."""
+    if series in trend.SERIES:
+        return str(trend.SERIES[series]["label"])
+    base, season = series.rsplit("_", 1)
+    plain = str(trend.SERIES[base]["label"]).removeprefix("annual ")
+    return f"{SEASON_WORD[season]} ({season}) {plain}"
+
+
 def local_composites(
-    con: duckdb.DuckDBPyConnection, sel: Any, *, min_years: int, current_year: int
+    con: duckdb.DuckDBPyConnection,
+    sel: Any,
+    *,
+    min_years: int,
+    current_year: int,
+    seasonal: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """series name -> {years, values, n_stations, window}, one area composite
     each, built by trend's own machinery so the two engines cannot drift apart.
@@ -458,7 +639,10 @@ def local_composites(
     departure correlation should not be.
     """
     stations = list(dict.fromkeys(sel.stations))
-    members: dict[str, list[dict[str, Any]]] = {name: [] for name in trend.SERIES}
+    names = list(trend.SERIES)
+    if seasonal:
+        names += [f"{b}_{s}" for b in SEASONAL_BASE for s in SEASONS]
+    members: dict[str, list[dict[str, Any]]] = {name: [] for name in names}
     for sid in stations:
         station_breaks = homogeneity.breaks_for(con, sid)
         for element in trend.ELEMENTS:
@@ -467,9 +651,10 @@ def local_composites(
                 if element in trend.SCREENED
                 else []
             )
-            for name, (years, values) in trend._annual(
-                con, sid, element, current_year=current_year
-            ).items():
+            series = dict(trend._annual(con, sid, element, current_year=current_year))
+            if seasonal:
+                series.update(_seasonal(con, sid, element, current_year=current_year))
+            for name, (years, values) in series.items():
                 if years.size == 0:
                     continue
                 years, values, _info = trend._apply_breaks(
@@ -522,21 +707,28 @@ def _fmt(x: float, nd: int = 3) -> float:
     return float(round(float(x), nd))
 
 
+def _sentence(text: str) -> str:
+    """Uppercase the first character and leave the rest alone. str.capitalize()
+    lowercases every letter after the first, which turned "JJA" into "jja" and
+    "Gulf of Mexico" into "gulf of mexico" in a published title."""
+    return text[:1].upper() + text[1:]
+
+
 def _title(ev: dict[str, Any]) -> str:
-    label = trend.SERIES[ev["series"]]["label"]
-    region = ev["region"].replace("_", " ")
+    label = _label(ev["series"])
+    region = REGION_NAME.get(ev["region"], ev["region"].replace("_", " "))
     if not ev["names_direction"]:
-        return f"{label.capitalize()} against {region} sea surface temperature: no link found"
+        return f"{_sentence(label)} against {region} sea surface temperature: no link found"
     way = "rises" if ev["r"] > 0 else "falls"
     return (
-        f"{label.capitalize()} {way} with {region} sea surface temperature "
+        f"{_sentence(label)} {way} with {region} sea surface temperature "
         f"({ev['lag_label']}), r {ev['r']:+.2f} after both trends are removed"
     )
 
 
 def _detail(ev: dict[str, Any]) -> str:
-    label = trend.SERIES[ev["series"]]["label"]
-    region = ev["region"].replace("_", " ")
+    label = _label(ev["series"])
+    region = REGION_NAME.get(ev["region"], ev["region"].replace("_", " "))
     lines = [
         f"Area composite {label} against {region} sea surface temperature, "
         f"{ev['first_year']}-{ev['last_year']} ({ev['n_years']} years, "
@@ -546,7 +738,8 @@ def _detail(ev: dict[str, Any]) -> str:
         f"r = {ev['r']:+.3f}.",
         f"- p = {ev['p_value']} from {ev['n_surrogates']:,} phase-randomised surrogates of "
         "the ocean index, each scored by the same best-of-candidates, so the lag search "
-        "is paid for rather than hidden.",
+        "is paid for rather than hidden. The draw count is adaptive -- a test whose p "
+        "is small is redrawn larger until it is resolved -- so it varies by finding.",
         f"- Both series had their linear trend removed first. Undetrended, the local "
         f"composite moves {ev['local_slope_sd_per_decade']:+.3f} station standard "
         f"deviations per decade (it is a mean of z-scores, so it has no physical unit) "
@@ -556,20 +749,29 @@ def _detail(ev: dict[str, Any]) -> str:
     ]
     if not ev["reachable"]:
         lines.append(
-            f"- The p floor here is {ev['p_floor']} and this family has {ev['n_within_run']} "
-            f"tests, so the smallest q reachable is {ev['q_reachable']}, ABOVE the {TITLE_Q} "
-            "bar: no finding in this run could have been significant whatever the data said."
+            f"- The finest p floor here is {ev['p_floor']} and this family has "
+            f"{ev['n_within_run']} tests, so the smallest q reachable is "
+            f"{ev['q_reachable']}, ABOVE the {TITLE_Q} bar: no finding in this run could "
+            "have been significant whatever the data said."
         )
-    elif not ev["names_direction"]:
-        # Without this the title says "no link found" over a body quoting a
-        # small p, and nothing anywhere reconciles the two.
-        lines.append(
-            f"- The title claims nothing because this p does not survive the family. "
-            f"Across {ev['n_within_run']} tests in this run, {FDR.upper()} puts it at "
-            f"q = {ev['q_within_run']}, above the {TITLE_Q} bar. The correlation is "
-            "reported because it is what the data said; it is not named because one "
-            "test of many at this p is what chance produces."
-        )
+    else:
+        if not ev["names_direction"]:
+            # Without this the title says "no link found" over a body quoting a
+            # small p, and nothing anywhere reconciles the two.
+            lines.append(
+                f"- The title claims nothing because this p does not survive the family. "
+                f"Across {ev['n_within_run']} tests in this run, {FDR.upper()} puts it at "
+                f"q = {ev['q_within_run']}, above the {TITLE_Q} bar. The correlation is "
+                "reported because it is what the data said; it is not named because one "
+                "test of many at this p is what chance produces."
+            )
+        if not ev["lone_reachable"]:
+            lines.append(
+                "- At this family size a single genuine link standing alone could not "
+                "have been named however strong it was: at the finest floor the rank-1 "
+                f"bar is q {ev['q_lone_reachable']}, above {TITLE_Q}. Only several links "
+                "clearing together could have been."
+            )
     lines += [
         "",
         "A correlation is not a mechanism. Nothing is randomised here, so a real "
@@ -593,9 +795,11 @@ def run(
     sel: Any,
     *,
     min_years: int = 30,
-    n_sur: int = N_SUR,
+    n_sur: int = N_SUR_START,
+    n_sur_max: int = N_SUR_MAX,
     regions: tuple[str, ...] = tuple(ersst.REGIONS),
     baseline: tuple[int, int] = BASELINE,
+    seasonal: bool = True,
     seed: int = 0,
 ) -> list[Finding]:
     """One tested finding per (local series, ocean basin). sel is duck-typed
@@ -607,7 +811,9 @@ def run(
         return []
     if con.execute("SELECT 1 FROM sst_grid LIMIT 1").fetchone() is None:
         return []  # nothing loaded; `fetch --sst` has not been run
-    locals_ = local_composites(con, sel, min_years=min_years, current_year=dt.date.today().year)
+    locals_ = local_composites(
+        con, sel, min_years=min_years, current_year=dt.date.today().year, seasonal=seasonal
+    )
     if not locals_:
         return []
     indices = {}
@@ -639,7 +845,14 @@ def run(
             if local_z is None:
                 continue
             r, j = _best_lag(local_z, cand)
-            p, draws = _null_p(local_z, cand, r, n_sur=n_sur, seed=seed + 1000 * si + ri)
+            p, draws = _null_p(
+                local_z,
+                cand,
+                r,
+                n_start=n_sur,
+                n_max=n_sur_max,
+                seed=seed + 1000 * si + ri,
+            )
             lag_label = cand.labels[j]
             trends = _co_trend(values, cand.cut(cand.raw)[j])
             ev: dict[str, Any] = {
@@ -648,7 +861,7 @@ def run(
                 "r": _fmt(r),
                 "lag_label": lag_label,
                 "n_candidates": len(cand.labels),
-                "p_value": _fmt(p, 5),
+                "p_value": _fmt(p, 8),  # at 5 places a resolved 2e-6 would print as 0.0
                 "n_surrogates": int(draws),
                 "n_years": int(years.size),
                 "first_year": int(years.min()),
@@ -671,11 +884,13 @@ def run(
             )
     if not findings:
         return []
-    floor, reach, ok = _reachable(len(findings), n_sur)
+    reach = _reachable(len(findings), max(n_sur, n_sur_max))
     qs = fdr.adjust([f.p_value for f in findings], FDR)
     for f, q in zip(findings, qs, strict=True):
-        f.evidence["p_floor"] = _fmt(floor, 6)
-        f.evidence["q_reachable"] = _fmt(reach, 4)
-        f.evidence["reachable"] = bool(ok)
+        f.evidence["p_floor"] = _fmt(reach["p_floor"], 8)
+        f.evidence["q_reachable"] = _fmt(reach["q_best"], 6)
+        f.evidence["q_lone_reachable"] = _fmt(reach["q_lone"], 6)
+        f.evidence["reachable"] = bool(reach["reachable"])
+        f.evidence["lone_reachable"] = bool(reach["lone_reachable"])
         _apply_within_run_q(f, q, len(findings))
     return findings

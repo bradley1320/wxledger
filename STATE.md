@@ -65,6 +65,22 @@ believes it.*
   +0.403, p 0.0073 to 0.0028 -- because dropping short-record stations removed
   roster churn from the composite. Still q 0.257, still unnamed.
 
+- 2026-09-12: ocean asks seasonal questions. Precipitation and mean daily high
+  and low for DJF, MAM, JJA and SON beside every annual series, the winter named
+  for its January on land exactly as on the ocean; the null became adaptive
+  (2,000 draws escalating to 512,000, discard and redraw) because at a family of
+  ~96 the fixed 6,000 draws could never name a lone genuine link. On Van Buren
+  the family went from 24 tests to 72 and **three findings were named for the
+  first time**, all mean daily low against warm-half ocean temperature: autumn
+  (SON) low with Gulf of Mexico SON, r +0.545, p 3.1e-5, q 0.010; autumn low
+  with global DJF, r +0.533, q 0.010; summer (JJA) low with Gulf JJA, r +0.487,
+  p 3.4e-4, q 0.039. Spring low with the Gulf missed at q 0.055. The prediction
+  before the run was that asking more questions would make naming HARDER; it
+  was wrong, because the signal is seasonal and several seasons carry it at
+  once, which BY's step-up rewards. Calibration at the new defaults: 0.0600
+  [0.0479, 0.0749], mean p 0.4982. Runtime went from 32 s to 365 s; see next
+  steps.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -164,19 +180,27 @@ q 0.05, all from scan; none survived review.*
 7. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-8. **ocean has one lead it cannot confirm, and the reason is power.** Van Buren
-   mean daily low against Gulf of Mexico summer SST, same year, r +0.370,
-   p 0.0073 -- the most physically sensible row on the list (a warm Gulf means
-   humid nights, and humidity is what stops nights cooling) and consistent with
-   the nights-warming finding. BY over 24 tests puts it at q 0.664, so nothing
-   is named. Precipitation and 1-inch rain days BOTH pick the previous winter's
-   Gulf at r about 0.27, p about 0.08, which is a coherent pattern rather than
-   one lucky test. The power probe says a true r of 0.34 is found only half the
-   time before multiplicity is charged, so this is exactly what a real link of
-   that size would look like. To move it: fewer, better-motivated tests rather
-   than more draws (the p floor is not the binding constraint -- q reachable is
-   0.0151), or a longer local record, or seasonal local series so the summer
-   question is asked directly instead of through an annual mean.
+8. **The Van Buren nights-ocean finding is named, and needs three things before
+   it is believed.** The three named findings are one pattern seen three times,
+   not three discoveries: mean daily low tracking warm ocean temperature across
+   summer, autumn and nearly spring, from the same four stations.
+   **(a) Test it out of sample.** Seasonal questions were added BECAUSE the
+   annual summer result pointed there, so the summer finding is the question we
+   went looking for. The autumn findings were not, which makes them the more
+   trustworthy of the three. The clean confirmation is an area whose data did
+   not suggest the hypothesis -- Oklahoma is loaded -- run with nothing changed.
+   **(b) Separate humidity from a shared air mass.** A concurrent same-season
+   correlation cannot tell "a warm Gulf keeps nights humid and warm" from "one
+   warm pattern heats the Gulf's surface and Arkansas together". Daytime highs
+   are the test -- humidity lifts nights far more than afternoons, a shared air
+   mass lifts both -- but Van Buren's TMAX panel is 3 stations over 1993-2025
+   and never builds. Statewide Arkansas should have the stations for it.
+   **(c) Make the null fast where it matters.** 365 s on Van Buren against 32 s
+   before, nearly all in the per-draw Python loop of `_null_p` on the few tests
+   escalating to 512,000 draws -- precisely the interesting ones, so a statewide
+   run will be far slower. Vectorise the draws through one batched irfft. That
+   changes the RNG call order, so re-measure the calibration afterwards rather
+   than assuming it carried over.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.
@@ -197,6 +221,17 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-12: **Seasonal questions are ALL four seasons for every series, never
+  summer alone.** The annual summer result is what prompted asking; adding only
+  summer would have chosen the test after seeing where the data pointed, which
+  makes its p meaningless and is the leading this project exists to avoid. Every
+  season of every series joins the family and is paid for. The autumn findings,
+  which nobody went looking for, are the part of the result this rule protects.
+- 2026-09-12: **ocean's null is adaptive, discard-and-redraw.** Rejected keeping
+  6,000 fixed draws: at the seasonal family size a lone genuine link could never
+  be named. Rejected topping up an existing sample until it looks resolved,
+  which makes the p depend on the decision to keep sampling. Same rule sweep
+  already follows.
 - 2026-09-12: **ocean detrends both sides and tests only the departures.**
   Rejected testing the raw correlation: two warming series co-trend by
   construction, so the answer is near 1 and means nothing, while looking

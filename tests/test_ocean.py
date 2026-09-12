@@ -174,7 +174,8 @@ def test_the_statistic_is_the_best_candidate_signed():
 
 def test_reachability_is_arithmetic_not_optimism():
     """seasonality once gated titles on a q its own p floor made impossible."""
-    floor, reach, ok = ocean._reachable(24, 6000)
+    info = ocean._reachable(24, 6000)
+    floor, reach, ok = info["p_floor"], info["q_best"], info["reachable"]
     assert floor == pytest.approx(1 / 6001)
     # c(m) * floor, the rank-m case where every test sits at the floor -- NOT
     # m * c(m) * floor, which is the lone-significant-test case and is m times
@@ -186,8 +187,179 @@ def test_reachability_is_arithmetic_not_optimism():
     assert reach != pytest.approx(floor * 24 * c)
     assert ok
     # too few draws for the same family: the engine must say so, not pretend
-    _floor2, _reach2, ok2 = ocean._reachable(24, 40)
+    ok2 = ocean._reachable(24, 40)["reachable"]
     assert not ok2
+
+
+def _daily(con, sid, element, first, last, value_of, unit="degC"):
+    """One station's daily rows from `first` to `last` inclusive, through the
+    Arrow bridge. value_of(year, month) -> value."""
+    days = np.arange(np.datetime64(first), np.datetime64(last) + np.timedelta64(1, "D"))
+    months = days.astype("datetime64[M]").astype(int) % 12 + 1
+    years = days.astype("datetime64[Y]").astype(int) + 1970
+    vals = np.array([value_of(int(y), int(m)) for y, m in zip(years, months, strict=True)])
+    frame = pl.DataFrame(
+        {
+            "station_id": np.full(days.size, sid),
+            "date": days,
+            "element": np.full(days.size, element),
+            "value": vals.astype(float),
+            "unit": np.full(days.size, unit),
+        }
+    )
+    con.register("_daily_rows", store.ArrowStream(frame))
+    con.execute(
+        "INSERT INTO daily_obs "
+        "SELECT station_id, date, element, value, unit, NULL, NULL FROM _daily_rows"
+    )
+    con.unregister("_daily_rows")
+
+
+def test_seasonal_winter_is_named_for_its_january_and_counts_feb_29(tmp_path):
+    """Only Decembers carry a value, and it is that December's own calendar
+    year, so each winter's mean says exactly which December it absorbed and
+    over how many days. December 1999 must land in DJF 2000, over 91 days."""
+    con = store.connect(tmp_path)
+    _daily(con, "S1", "TMIN", "1998-12-01", "2001-02-28", lambda y, m: float(y) if m == 12 else 0.0)
+    years, means = ocean._seasonal(con, "S1", "TMIN", current_year=2030)["tmin_mean_DJF"]
+    got = dict(zip(years.tolist(), means.tolist(), strict=True))
+    assert got[2000] == pytest.approx(1999 * 31 / 91)  # leap season
+    assert got[1999] == pytest.approx(1998 * 31 / 90)
+    assert got[2001] == pytest.approx(2000 * 31 / 90)
+
+
+def test_land_and_ocean_name_a_winter_the_same_way(tmp_path):
+    """The one convention that must never drift. If land put December in its
+    own year and the ocean in the next, every winter candidate would align a
+    year off: the lag would read backwards and the output would still look
+    perfectly plausible."""
+    con = store.connect(tmp_path)
+    marked = (1999, 12)
+    _daily(
+        con, "S1", "TMIN", "1998-12-01", "2001-02-28", lambda y, m: 5.0 if (y, m) == marked else 0.0
+    )
+    rows = [
+        (y, m, 0.0, -90.0, 5.0 if (y, m) == marked else 0.0)
+        for y in range(1998, 2002)
+        for m in range(1, 13)
+    ]
+    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", rows)
+    land_y, land_v = ocean._seasonal(con, "S1", "TMIN", current_year=2030)["tmin_mean_DJF"]
+    sea_y, sea_v = ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1998, 2001))["DJF"]
+    assert int(land_y[np.argmax(land_v)]) == int(sea_y[np.argmax(sea_v)]) == 2000
+
+
+def test_a_short_season_and_the_current_year_are_both_dropped(tmp_path):
+    con = store.connect(tmp_path)
+    _daily(con, "S1", "PRCP", "1999-01-01", "2003-12-31", lambda y, m: 3.0, unit="mm")
+    con.execute("DELETE FROM daily_obs WHERE date BETWEEN DATE '2001-06-01' AND DATE '2001-06-10'")
+    years, totals = ocean._seasonal(con, "S1", "PRCP", current_year=2003)["prcp_total_JJA"]
+    got = dict(zip(years.tolist(), totals.tolist(), strict=True))
+    assert 2001 not in got  # 82 of 92 days, under the 89 a season needs
+    assert 2003 not in got  # a season in the current year is never read as finished
+    assert got[2000] == pytest.approx(92 * 3.0)  # a total is a total, not a mean
+
+
+def test_series_names_read_as_a_person_would_say_them():
+    assert ocean._label("prcp_total") == "annual precipitation"
+    assert ocean._label("tmin_mean_JJA") == "summer (JJA) mean daily low"
+    assert ocean._label("tmax_mean_DJF") == "winter (DJF) mean daily high"
+    assert ocean._label("prcp_total_SON") == "autumn (SON) precipitation"
+
+
+def test_seasonal_series_join_the_family_only_when_asked(linked_store):
+    plain = ocean.local_composites(
+        linked_store, _sel(), min_years=30, current_year=2026, seasonal=False
+    )
+    both = ocean.local_composites(
+        linked_store, _sel(), min_years=30, current_year=2026, seasonal=True
+    )
+    assert not any(k.endswith(tuple(ocean.SEASONS)) for k in plain)
+    assert {"prcp_total_DJF", "prcp_total_MAM", "prcp_total_JJA", "prcp_total_SON"} <= set(both)
+    assert set(plain) <= set(both)
+
+
+def test_the_null_redraws_rather_than_tops_up_and_stops_when_resolved():
+    idx = _index(n=90, first=1930, seed=11)
+    years = np.arange(1940, 2010)
+    cand = ocean.build_candidates(idx, years)
+    # A local series that IS one of the candidates: no surrogate ever reaches it.
+    lz = ocean._z(ocean._row_detrend(cand.cut(cand.channels))[3])
+    r, _j = ocean._best_lag(lz, cand)
+    p, draws = ocean._null_p(lz, cand, r, n_start=50, n_max=3200, min_hits=20, seed=0)
+    # Discarded and redrawn 50 -> 200 -> 800 -> 3200. Topping up would have
+    # returned 4,250 draws, and a p computed on a sample whose size was chosen
+    # by looking at it.
+    assert draws == 3200
+    assert p == pytest.approx(1 / 3201)
+    # a fixed-size null never escalates
+    assert ocean._null_p(lz, cand, r, n_start=50, seed=0)[1] == 50
+    # and whatever the data, the count is always a clean escalation step
+    rng = np.random.default_rng(4)
+    for k in range(6):
+        noise = ocean._z(rng.standard_normal(years.size))
+        rr, _ = ocean._best_lag(noise, cand)
+        _pp, d = ocean._null_p(noise, cand, rr, n_start=50, n_max=3200, min_hits=20, seed=k)
+        assert d in {50, 200, 800, 3200}
+
+
+def test_a_lone_link_is_nameable_at_the_default_resolution():
+    """Seasonal series put the family near 96. At the fixed 6,000 draws this
+    used before, a single genuine link among nulls could never be named however
+    strong -- while the rank-m figure still said the bar was reachable."""
+    now = ocean._reachable(96, ocean.N_SUR_MAX)
+    assert now["reachable"] and now["lone_reachable"]
+    before = ocean._reachable(96, 6000)
+    assert before["reachable"] and not before["lone_reachable"]
+    assert now["q_lone"] == pytest.approx(96 * now["q_best"])  # rank-1 is m times rank-m
+
+
+def test_detail_gives_every_reason_a_title_stayed_silent():
+    ev = {
+        "series": "tmin_mean_JJA",
+        "region": "gulf_of_mexico",
+        "first_year": 1960,
+        "last_year": 2025,
+        "n_years": 66,
+        "n_stations": 4,
+        "n_candidates": 8,
+        "lag_label": "JJA same year",
+        "r": 0.4,
+        "p_value": 0.001,
+        "n_surrogates": 8000,
+        "local_slope_sd_per_decade": 0.2,
+        "index_slope_c_per_decade": 0.14,
+        "reachable": True,
+        "names_direction": False,
+        "n_within_run": 96,
+        "q_within_run": 0.3,
+        "lone_reachable": False,
+        "q_lone_reachable": 0.0826,
+        "p_floor": 0.000167,
+        "q_reachable": 0.00086,
+    }
+    text = ocean._detail(ev)
+    assert "summer (JJA) mean daily low" in text
+    # both reasons, not whichever branch happened to be written first
+    assert "does not survive the family" in text
+    assert "standing alone could not" in text
+
+
+def test_a_title_keeps_its_capitals():
+    """str.capitalize() lowercases every letter after the first, which is how
+    a published title came to read 'Summer (jja) ... gulf of mexico'."""
+    ev = {
+        "series": "tmin_mean_JJA",
+        "region": "gulf_of_mexico",
+        "names_direction": True,
+        "r": 0.487,
+        "lag_label": "JJA same year",
+    }
+    assert ocean._title(ev).startswith("Summer (JJA) mean daily low rises with Gulf of Mexico")
+    quiet = ocean._title({**ev, "names_direction": False})
+    assert quiet.startswith("Summer (JJA) mean daily low against Gulf of Mexico")
+    falls = ocean._title({**ev, "series": "prcp_total", "region": "nino34", "r": -0.3})
+    assert falls.startswith("Annual precipitation falls with Nino 3.4")
 
 
 def test_the_null_pays_for_the_lag_search():
@@ -210,8 +382,8 @@ def test_the_null_pays_for_the_lag_search():
     # Comparing each set's own p would prove nothing: p is uniform either way
     # under the null, so two draws would just be two draws.
     for target in (0.2, 0.3, 0.4):
-        p_one, _ = ocean._null_p(lz, one, target, n_sur=600, seed=1)
-        p_many, _ = ocean._null_p(lz, many, target, n_sur=600, seed=1)
+        p_one, _ = ocean._null_p(lz, one, target, n_start=600, seed=1)
+        p_many, _ = ocean._null_p(lz, many, target, n_start=600, seed=1)
         assert p_many > p_one, (target, p_one, p_many)
 
 
@@ -448,6 +620,10 @@ def null_store(tmp_path_factory):
 
 def _run(con, **kw):
     kw.setdefault("n_sur", 800)
+    # No escalation unless a test asks for it: the adaptive null would redraw a
+    # strongly linked fixture up to half a million times, and these tests are
+    # about plumbing, not resolution. The escalation itself has its own test.
+    kw.setdefault("n_sur_max", kw["n_sur"])
     return ocean.run(con, _sel(), min_years=30, regions=("gulf_of_mexico",), baseline=BASE, **kw)
 
 
@@ -496,6 +672,7 @@ def test_a_family_of_many_is_corrected_and_the_gate_can_bite(linked_store):
         _sel(),
         min_years=30,
         n_sur=800,
+        n_sur_max=800,
         regions=("gulf_of_mexico", "global", "caribbean"),
         baseline=BASE,
     )
@@ -525,6 +702,7 @@ def test_a_silent_title_always_says_why(null_store):
         _sel(),
         min_years=30,
         n_sur=800,
+        n_sur_max=800,
         regions=("gulf_of_mexico", "global"),
         baseline=BASE,
     )
@@ -546,6 +724,7 @@ def test_an_unreachable_family_never_names_a_direction(linked_store):
         _sel(),
         min_years=30,
         n_sur=10,
+        n_sur_max=10,  # or the adaptive null escalates and the bar becomes reachable
         regions=("gulf_of_mexico", "global"),
         baseline=BASE,
     )
@@ -581,7 +760,7 @@ def _null_draw(rng, n_years, phi, trend_per_decade):
     return local, chan
 
 
-def _score(local, idx_channels, *, n_sur, seed):
+def _score(local, idx_channels, *, n_start, n_max, seed):
     """What run() does between the series and the p-value. `idx_channels` is
     (n_season, n_years) on the same year grid as `local`, so the candidates are
     the four seasons at both offsets, exactly as a basin gives them."""
@@ -593,7 +772,7 @@ def _score(local, idx_channels, *, n_sur, seed):
     cand = ocean.build_candidates(index, years)
     lz = ocean._z(ocean._detrend(local))
     r, _j = ocean._best_lag(lz, cand)
-    p, _ = ocean._null_p(lz, cand, r, n_sur=n_sur, seed=seed)
+    p, _ = ocean._null_p(lz, cand, r, n_start=n_start, n_max=n_max, seed=seed)
     return r, p
 
 
@@ -610,7 +789,7 @@ def test_null_calibration():
     # committed harness could not reproduce the published figure, and at 400
     # draws the interval is wide enough to sit either side of nominal.
     draws = int(os.environ.get("WXLEDGER_DRAWS", "1200"))
-    n_sur = int(os.environ.get("WXLEDGER_SUR", "1000"))
+    n_start = int(os.environ.get("WXLEDGER_SUR", str(ocean.N_SUR_START)))
     phis = (0.0, 0.3, 0.6, 0.85)
     tally = {phi: [0, 0] for phi in phis}
     hits = n = 0
@@ -619,7 +798,9 @@ def test_null_calibration():
         phi = phis[d % len(phis)]
         rng = np.random.default_rng(50_000 + d)
         local, chan = _null_draw(rng, 80, phi, trend_per_decade=0.25)
-        _r, p = _score(local, chan, n_sur=n_sur, seed=d)
+        # The production path exactly, escalation included: the published rate
+        # has to describe the detector as it ships, not a simplified twin.
+        _r, p = _score(local, chan, n_start=n_start, n_max=ocean.N_SUR_MAX, seed=d)
         ps.append(p)
         hit = p < 0.05
         hits += hit
@@ -628,7 +809,7 @@ def test_null_calibration():
         tally[phi][1] += 1
     lo, hi = _wilson(hits, n)
     print()
-    print(f"draws={n}, surrogates per draw={n_sur}, candidates=8")
+    print(f"draws={n}, surrogates {n_start} escalating to {ocean.N_SUR_MAX}, candidates=8")
     print(f"p<0.05: {hits}/{n} = {hits / n:.4f} [{lo:.4f}, {hi:.4f}]")
     for phi in phis:
         k, m = tally[phi]
@@ -656,7 +837,7 @@ def test_power_probe():
     at r = 0.8 would prove only that the arithmetic runs.
     """
     draws = int(os.environ.get("WXLEDGER_POWER_DRAWS", "60"))
-    n_sur = int(os.environ.get("WXLEDGER_SUR", "1000"))
+    n_start = int(os.environ.get("WXLEDGER_SUR", str(ocean.N_SUR_START)))
     print()
     for coupling in (0.2, 0.3, 0.45):
         found = n = 0
@@ -666,7 +847,11 @@ def test_power_probe():
             local, chan = _null_draw(rng, 80, 0.3, trend_per_decade=0.25)
             driver = chan[2, 1 : local.size + 1]  # JJA, same year
             local = local / local.std() + coupling * driver / driver.std()
-            r, p = _score(local, chan, n_sur=n_sur, seed=d)
+            # Escalation off, deliberately and harmlessly: it only fires below
+            # p = 21/2001, where the p < 0.05 decision is already made, and a
+            # coupled series escalating to 512,000 draws sixty times over would
+            # turn a two-minute probe into an hour without changing one answer.
+            r, p = _score(local, chan, n_start=n_start, n_max=n_start, seed=d)
             rs.append(abs(r))
             found += p < 0.05
             n += 1
