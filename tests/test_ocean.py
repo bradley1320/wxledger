@@ -1,0 +1,519 @@
+"""The ocean covariate engine: does a local series move with a basin?
+
+Three layers. Unit tests on the internals with plain numpy, which is where the
+statistics actually live. One offline end-to-end test against a synthetic
+DuckDB store. Then the measurement harness behind WXLEDGER_SLOW=1, whose
+numbers are quoted in ocean.METHOD:
+
+    WXLEDGER_SLOW=1 uv run pytest tests/test_ocean.py -k calibration -s
+    WXLEDGER_SLOW=1 uv run pytest tests/test_ocean.py -k power -s
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+import pytest
+
+from wxledger import ocean, store
+
+SLOW = os.environ.get("WXLEDGER_SLOW") == "1"
+slow = pytest.mark.skipif(not SLOW, reason="set WXLEDGER_SLOW=1 to run the measurement harness")
+
+AREA = "test area"
+
+
+def _sel(stations=("S1", "S2", "S3", "S4"), label=AREA):
+    return SimpleNamespace(
+        stations=list(stations),
+        counties=[],
+        states=["AR"],
+        area=SimpleNamespace(label=label),
+        center=None,
+        notes=[],
+    )
+
+
+def _wilson(k: int, n: int) -> tuple[float, float]:
+    if not n:
+        return (0.0, 1.0)
+    p, z = k / n, 1.959963984540054
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (max(0.0, c - h), min(1.0, c + h))
+
+
+# ----------------------------------------------------------------- the pieces
+
+
+def test_detrend_removes_a_line_and_mostly_keeps_a_swing():
+    n = 120
+    x = np.arange(n, dtype=float)
+    for period, floor in ((20, 0.99), (40, 0.96), (60, 0.92)):
+        swing = np.sin(2 * np.pi * x / period)
+        out = ocean._detrend(3.0 + 0.05 * x + swing)
+        assert abs(float(np.polyfit(x, out, 1)[0])) < 1e-9, period  # the line is gone
+        assert abs(float(np.mean(out))) < 1e-9, period
+        assert float(np.corrcoef(out, swing)[0, 1]) > floor, period
+
+
+def test_a_swing_as_long_as_the_record_is_partly_absorbed():
+    """The known cost of linear detrending, pinned so it is not rediscovered
+    later as a bug. A swing whose period is the whole record is, over part of
+    its phase, very nearly a line, and up to 37 per cent of it leaves with the
+    trend. The Atlantic's 60-70 year swing against records of 66-84 years sits
+    exactly here, so this detector damps a real AMO-shaped signal and its
+    correlation for one is a floor, not an estimate. METHOD says so too."""
+    n = 120
+    x = np.arange(n, dtype=float)
+    kept = []
+    for phase in np.linspace(0, 2 * np.pi, 24, endpoint=False):
+        swing = np.sin(2 * np.pi * x / n + phase)
+        out = ocean._detrend(0.05 * x + swing)
+        kept.append(float(np.corrcoef(out, swing)[0, 1]))
+    assert min(kept) > 0.60, min(kept)  # damped, but never destroyed
+    assert max(kept) > 0.99  # and at a lucky phase, untouched
+
+
+def test_z_refuses_what_cannot_be_standardized():
+    assert ocean._z(np.array([])) is None
+    assert ocean._z(np.array([1.0])) is None
+    assert ocean._z(np.full(5, 2.0)) is None  # no spread
+    assert ocean._z(np.array([np.nan, 1.0, 2.0])) is None
+    got = ocean._z(np.array([1.0, 2.0, 3.0]))
+    assert got is not None and abs(float(got.mean())) < 1e-12
+
+
+def _index(n=90, first=1930, seed=0, seasons=("DJF", "MAM", "JJA", "SON")):
+    rng = np.random.default_rng(seed)
+    years = np.arange(first, first + n)
+    out = {}
+    for k, s in enumerate(seasons):
+        v = np.zeros(n)
+        for i in range(1, n):
+            v[i] = 0.7 * v[i - 1] + rng.standard_normal()
+        out[s] = (years, v + 0.3 * k)
+    return out
+
+
+def test_candidates_cut_every_season_and_offset():
+    idx = _index()
+    local = np.arange(1940, 2010)
+    cand = ocean.build_candidates(idx, local)
+    assert cand is not None
+    assert len(cand.labels) == 8  # 4 seasons x 2 offsets
+    assert sorted(cand.labels) == sorted(
+        f"{s} {o}" for s in ("DJF", "MAM", "JJA", "SON") for o in ("same year", "previous year")
+    )
+    assert cand.cut(cand.channels).shape == (8, local.size)
+    # the channels are detrended; the raw copy kept beside them is not
+    for row in cand.channels:
+        assert abs(float(np.polyfit(np.arange(row.size), row, 1)[0])) < 1e-9
+
+
+def test_candidates_refuse_an_overlap_too_short_to_test():
+    idx = _index(n=50, first=1960)  # index covers 1960-2009
+    assert ocean.build_candidates(idx, np.arange(1930, 2000)) is None  # 1961-1999 is 39
+    assert ocean.build_candidates(idx, np.arange(1965, 2009)) is not None
+
+
+def test_local_years_are_trimmed_rather_than_candidates_dropped():
+    """A local year the basin cannot reach must cost that YEAR, not the whole
+    set of candidates that needed it. Getting this backwards emptied the
+    detector completely, because one early December puts winter a year behind
+    the other seasons and so deleted all eight."""
+    idx = _index(n=60, first=1950)  # 1950-2009
+    local = np.arange(1950, 2000)
+    cand = ocean.build_candidates(idx, local)
+    assert cand is not None
+    assert len(cand.labels) == 8  # every season and offset survives
+    # 1950 has no previous year in the index, so it is the year that goes
+    assert cand.local_keep.sum() == local.size - 1
+    assert local[cand.local_keep].min() == 1951
+    assert cand.cut(cand.channels).shape == (8, local.size - 1)
+
+
+def test_the_statistic_is_the_best_candidate_signed():
+    n = 60
+    years = np.arange(1950, 1950 + n)
+    local = np.sin(np.arange(n) / 4.0)
+    idx = _index(n=n, first=1950)
+    idx["JJA"] = (years, -local * 5.0)  # a perfect anticorrelation, same year
+    cand = ocean.build_candidates(idx, years)
+    lz = ocean._z(ocean._detrend(local[cand.local_keep]))
+    r, j = ocean._best_lag(lz, cand)
+    assert cand.labels[j] == "JJA same year"
+    assert r < -0.97  # the sign is kept, the magnitude wins the maximum
+
+
+def test_reachability_is_arithmetic_not_optimism():
+    """seasonality once gated titles on a q its own p floor made impossible."""
+    floor, reach, ok = ocean._reachable(24, 6000)
+    assert floor == pytest.approx(1 / 6001)
+    assert reach == pytest.approx(floor * 24 * sum(1 / k for k in range(1, 25)))
+    assert ok
+    # too few draws for the same family: the engine must say so, not pretend
+    _floor2, _reach2, ok2 = ocean._reachable(24, 200)
+    assert not ok2
+
+
+def test_the_null_pays_for_the_lag_search():
+    """The max over candidates must be scored the same way in the null as in
+    the observation. If the null scored a single candidate, adding candidates
+    would buy free significance -- the exact bug this design exists to avoid."""
+    rng = np.random.default_rng(0)
+    local = rng.standard_normal(70)
+    idx = _index(n=80, first=1940, seed=3)
+    years = np.arange(1950, 1950 + 70)
+    one = ocean.build_candidates({"JJA": idx["JJA"]}, years)
+    many = ocean.build_candidates(idx, years)
+    assert one.local_keep.sum() == many.local_keep.sum()
+    lz = ocean._z(ocean._detrend(local[many.local_keep]))
+    # The best of eight is at least as large as the best of two...
+    r_one, _ = ocean._best_lag(lz, one)
+    r_many, _ = ocean._best_lag(lz, many)
+    assert abs(r_many) >= abs(r_one)
+    # ...and the SAME correlation is less impressive when more was searched.
+    # Comparing each set's own p would prove nothing: p is uniform either way
+    # under the null, so two draws would just be two draws.
+    for target in (0.2, 0.3, 0.4):
+        p_one, _ = ocean._null_p(lz, one, target, n_sur=600, seed=1)
+        p_many, _ = ocean._null_p(lz, many, target, n_sur=600, seed=1)
+        assert p_many > p_one, (target, p_one, p_many)
+
+
+def test_the_null_keeps_the_candidates_correlated_with_each_other():
+    """Independent draws per candidate inflate a maximum. A shared phase screen
+    must leave the candidates' mutual correlations where it found them -- that
+    was worth 0.10 of mean p when it was wrong."""
+    from wxledger import surrogate as sg
+
+    rng = np.random.default_rng(0)
+    idx = _index(n=90, first=1930, seed=5)
+    cand = ocean.build_candidates(idx, np.arange(1940, 2010))
+    obs = np.corrcoef(cand.channels)
+    kept = []
+    for _ in range(40):
+        sur = sg.phase_randomize(cand.channels, rng)
+        kept.append(np.corrcoef(sur))
+    mean_sur = np.mean(kept, axis=0)
+    off = ~np.eye(obs.shape[0], dtype=bool)
+    assert np.abs(mean_sur[off] - obs[off]).max() < 0.05, (obs, mean_sur)
+
+
+def test_seasonal_index_puts_december_in_the_next_winter(tmp_path):
+    """A winter that straddles New Year is one winter. Dec 1949 is DJF 1950."""
+    con = store.connect(tmp_path)
+    rows = []
+    for year in range(1899, 1906):
+        for month in range(1, 13):
+            rows.append((year, month, 0.0, -90.0, 1.0 if (year, month) == (1900, 12) else 0.0))
+    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", rows)
+    idx = ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1900, 1904))
+    years, vals = idx["DJF"]
+    lookup = dict(zip(years.tolist(), vals.tolist(), strict=True))
+    assert lookup[1901] > lookup[1902]  # Dec 1900 landed in DJF 1901
+
+
+def test_seasonal_index_drops_an_incomplete_season(tmp_path):
+    """The dropped month is outside the baseline on purpose: a month missing
+    a baseline year loses its climatology, and then EVERY year of that month
+    drops out, not just the incomplete one."""
+    con = store.connect(tmp_path)
+    rows = [
+        (y, m, 0.0, -90.0, float(y))
+        for y in range(1900, 1911)
+        for m in range(1, 13)
+        if not (y == 1908 and m == 7)  # JJA 1908 loses a month
+    ]
+    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", rows)
+    idx = ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1900, 1905))
+    assert 1908 not in idx["JJA"][0].tolist()
+    assert 1907 in idx["JJA"][0].tolist()
+    assert 1908 in idx["MAM"][0].tolist()
+
+
+def test_a_month_short_of_its_baseline_takes_the_whole_month_with_it(tmp_path):
+    con = store.connect(tmp_path)
+    rows = [
+        (y, m, 0.0, -90.0, float(y))
+        for y in range(1900, 1911)
+        for m in range(1, 13)
+        if not (y == 1902 and m == 7)  # inside the baseline this time
+    ]
+    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", rows)
+    idx = ocean.seasonal_index(con, (-5, 5, -95, -85), baseline=(1900, 1905))
+    assert "JJA" not in idx  # July has no climatology, so no summer survives
+    assert "MAM" in idx
+
+
+# ------------------------------------------------------------------ contract
+
+
+def test_method_and_detector_are_declared():
+    assert ocean.DETECTOR == "ocean"
+    assert ocean.FDR == "by"
+    assert isinstance(ocean.METHOD, str) and len(ocean.METHOD) > 500
+
+
+def test_run_with_no_stations_returns_nothing(tmp_path):
+    con = store.connect(tmp_path)
+    assert ocean.run(con, _sel(stations=[])) == []
+
+
+def test_run_without_sst_loaded_is_quiet_not_broken(tmp_path):
+    """`fetch --sst` is opt-in, so an empty sst_grid is the normal state, not
+    a failure. A raise here would mark the whole scan failed."""
+    con = store.connect(tmp_path)
+    assert ocean.run(con, _sel()) == []
+
+
+def test_is_registered_in_the_cli():
+    from wxledger import cli
+
+    assert "ocean" in cli.DETECTORS
+    assert cli._MIN_YEARS_KWARG["ocean"] == "min_years"
+
+
+# --------------------------------------------------------------- end to end
+
+
+def _store_with_signal(tmp_path, *, coupling: float, seed: int = 0):
+    """A store whose precipitation carries `coupling` times a Gulf DJF index."""
+    con = store.connect(tmp_path)
+    rng = np.random.default_rng(seed)
+    years = np.arange(1930, 2021)
+    # an ocean-like index: persistent, trending, with a multidecadal swing
+    idx = np.zeros(years.size)
+    for k in range(1, years.size):
+        idx[k] = 0.75 * idx[k - 1] + rng.standard_normal() * 0.4
+    idx += 0.004 * np.arange(years.size) + 0.25 * np.sin(np.arange(years.size) / 11.0)
+    grid = []
+    for k, y in enumerate(years):
+        for m in range(1, 13):
+            # December drives the FOLLOWING year's DJF, so shift it forward
+            v = idx[min(k + 1, years.size - 1)] if m == 12 else idx[k]
+            for lat in (20.0, 26.0):
+                grid.append((int(y), m, lat, -90.0, float(v)))
+    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", grid)
+
+    # daily_obs goes in through the Arrow bridge, never executemany: the
+    # fixture is ~130k rows and executemany costs about 10 ms each.
+    sid_col, date_col, val_col = [], [], []
+    for s in range(4):
+        sid = f"S{s + 1}"
+        con.execute(
+            "INSERT INTO stations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [sid, 35.4 + s * 0.01, -94.3, 130.0, "AR", f"STATION {s}", None, None, None],
+        )
+        for k, y in enumerate(years):
+            # one wet/dry level per station-year, part ocean and part its own
+            wet = coupling * idx[k] + rng.standard_normal() * 0.5
+            days = np.arange(np.datetime64(f"{int(y)}-01-01"), np.datetime64(f"{int(y) + 1}-01-01"))
+            sid_col.append(np.full(days.size, sid))
+            date_col.append(days)
+            val_col.append(np.maximum(0.0, 2.0 + wet + rng.standard_normal(days.size)))
+    frame = pl.DataFrame(
+        {
+            "station_id": np.concatenate(sid_col),
+            "date": np.concatenate(date_col),
+            "element": np.full(sum(v.size for v in val_col), "PRCP"),
+            "value": np.concatenate(val_col),
+            "unit": np.full(sum(v.size for v in val_col), "mm"),
+        }
+    )
+    con.register("_obs", store.ArrowStream(frame))
+    con.execute(
+        "INSERT INTO daily_obs SELECT station_id, date, element, value, unit, NULL, NULL FROM _obs"
+    )
+    con.unregister("_obs")
+    return con
+
+
+# Each store is ~130k daily rows, so build one per coupling for the module
+# rather than one per test.
+BASE = (1931, 2000)  # the synthetic record starts in 1930; 1901 would be empty
+
+
+@pytest.fixture(scope="module")
+def linked_store(tmp_path_factory):
+    return _store_with_signal(tmp_path_factory.mktemp("linked"), coupling=2.5)
+
+
+@pytest.fixture(scope="module")
+def null_store(tmp_path_factory):
+    return _store_with_signal(tmp_path_factory.mktemp("null"), coupling=0.0)
+
+
+def _run(con, **kw):
+    kw.setdefault("n_sur", 800)
+    return ocean.run(con, _sel(), min_years=30, regions=("gulf_of_mexico",), baseline=BASE, **kw)
+
+
+def test_end_to_end_finds_a_planted_link(linked_store):
+    found = _run(linked_store)
+    assert found, "the engine should produce a tested finding"
+    prcp = [f for f in found if f.evidence["series"] == "prcp_total"]
+    assert prcp, "precipitation composite should have been built"
+    best = min(prcp, key=lambda f: f.p_value)
+    assert best.p_value < 0.05, best.evidence
+    assert best.evidence["r"] > 0.3, best.evidence
+
+
+def test_end_to_end_does_not_invent_an_absent_link(null_store):
+    found = _run(null_store)
+    assert found, "the engine should still test, and report nothing"
+    best = min((f for f in found if f.evidence["series"] == "prcp_total"), key=lambda f: f.p_value)
+    assert best.p_value > 0.02, best.evidence
+    assert not any(f.evidence["names_direction"] for f in found)
+
+
+def test_evidence_is_json_native(linked_store):
+    found = _run(linked_store, n_sur=200)
+    assert found
+    for f in found:
+        json.dumps(f.evidence, allow_nan=False)
+    assert len({g.finding_id for g in found}) == len(found)
+
+
+def test_a_title_claims_a_link_only_when_the_q_supports_it(linked_store):
+    for f in _run(linked_store):
+        ev = f.evidence
+        if ev["names_direction"]:
+            assert ev["q_within_run"] <= ocean.TITLE_Q and ev["reachable"]
+            assert "no link found" not in f.title
+        else:
+            assert "no link found" in f.title
+
+
+def test_an_unreachable_family_never_names_a_direction(linked_store):
+    """Too few surrogates for the family size: every title must stay silent
+    and the detail must say the bar was arithmetically out of reach."""
+    found = ocean.run(
+        linked_store,
+        _sel(),
+        min_years=30,
+        n_sur=30,
+        regions=("gulf_of_mexico", "global"),
+        baseline=BASE,
+    )
+    assert found
+    assert not any(f.evidence["names_direction"] for f in found)
+    assert any("whatever the data said" in f.detail for f in found)
+
+
+# --------------------------------------------------------- measurement harness
+
+
+def _null_draw(rng, n_years, phi, trend_per_decade):
+    """A local series, and an ocean-like BASIN: four seasonal channels sharing
+    most of their variance the way a real basin's seasons do, persistent,
+    trending and multidecadal. The local series is built from SEPARATE noise,
+    so any rejection is a false one.
+
+    The basin is NOT built by phase randomisation: a null generated the way the
+    test randomises would be calibrated by construction and prove nothing.
+    """
+    n_idx = n_years + 1  # one spare year, so the previous-year offset exists
+    shared = np.zeros(n_idx)
+    for k in range(1, n_idx):
+        shared[k] = 0.8 * shared[k - 1] + rng.standard_normal() * 0.4
+    t = np.arange(n_idx, dtype=float)
+    shared += 0.006 * t + 0.3 * np.sin(t / 13.0 + rng.uniform(0, 6.28))
+    chan = np.vstack([shared + 0.45 * rng.standard_normal(n_idx) for _ in range(4)])
+    local = np.zeros(n_years)
+    for k in range(1, n_years):
+        local[k] = phi * local[k - 1] + rng.standard_normal()
+    local += (trend_per_decade / 10.0) * t[:n_years]
+    return local, chan
+
+
+def _score(local, idx_channels, *, n_sur, seed):
+    """What run() does between the series and the p-value. `idx_channels` is
+    (n_season, n_years) on the same year grid as `local`, so the candidates are
+    the four seasons at both offsets, exactly as a basin gives them."""
+    years = np.arange(2000, 2000 + local.size)
+    index = {
+        s: (np.arange(1999, 1999 + idx_channels.shape[1]), idx_channels[k])
+        for k, s in enumerate(("DJF", "MAM", "JJA", "SON"))
+    }
+    cand = ocean.build_candidates(index, years)
+    lz = ocean._z(ocean._detrend(local))
+    r, _j = ocean._best_lag(lz, cand)
+    p, _ = ocean._null_p(lz, cand, r, n_sur=n_sur, seed=seed)
+    return r, p
+
+
+@slow
+def test_null_calibration():
+    """>= 400 draws with no link planted. Reported in METHOD.
+
+    The local series' memory is swept because a phase-randomised null is
+    exactly the thing that gets harder as the memory lengthens, and its trend
+    is non-zero because detrending both sides is the design's load-bearing
+    step and a calibration on flat series would never exercise it.
+    """
+    draws = int(os.environ.get("WXLEDGER_DRAWS", "400"))
+    n_sur = int(os.environ.get("WXLEDGER_SUR", "1000"))
+    phis = (0.0, 0.3, 0.6, 0.85)
+    tally = {phi: [0, 0] for phi in phis}
+    hits = n = 0
+    ps = []
+    for d in range(draws):
+        phi = phis[d % len(phis)]
+        rng = np.random.default_rng(50_000 + d)
+        local, chan = _null_draw(rng, 80, phi, trend_per_decade=0.25)
+        _r, p = _score(local, chan, n_sur=n_sur, seed=d)
+        ps.append(p)
+        hit = p < 0.05
+        hits += hit
+        n += 1
+        tally[phi][0] += hit
+        tally[phi][1] += 1
+    lo, hi = _wilson(hits, n)
+    print()
+    print(f"draws={n}, surrogates per draw={n_sur}, candidates=8")
+    print(f"p<0.05: {hits}/{n} = {hits / n:.4f} [{lo:.4f}, {hi:.4f}]")
+    for phi in phis:
+        k, m = tally[phi]
+        wlo, whi = _wilson(k, m)
+        print(f"  local lag-1 {phi}: {k}/{m} = {k / m:.4f} [{wlo:.4f}, {whi:.4f}]")
+    print(f"mean p {np.mean(ps):.4f} (0.5 under a well-calibrated null)")
+    assert lo <= 0.075, (lo, hi)
+
+
+@slow
+def test_power_probe():
+    """A calibrated detector can be calibrated because it is deaf. Plant a real
+    coupling and measure what share is found. Reported in METHOD.
+
+    The couplings are chosen to land where actual teleconnections live -- a
+    basin explaining a fifth to a third of a local series' departures. A probe
+    at r = 0.8 would prove only that the arithmetic runs.
+    """
+    draws = int(os.environ.get("WXLEDGER_POWER_DRAWS", "60"))
+    n_sur = int(os.environ.get("WXLEDGER_SUR", "1000"))
+    print()
+    for coupling in (0.2, 0.3, 0.45):
+        found = n = 0
+        rs = []
+        for d in range(draws):
+            rng = np.random.default_rng(90_000 + d)
+            local, chan = _null_draw(rng, 80, 0.3, trend_per_decade=0.25)
+            driver = chan[2, 1 : local.size + 1]  # JJA, same year
+            local = local / local.std() + coupling * driver / driver.std()
+            r, p = _score(local, chan, n_sur=n_sur, seed=d)
+            rs.append(abs(r))
+            found += p < 0.05
+            n += 1
+        lo, hi = _wilson(found, n)
+        print(
+            f"coupling {coupling}: median |r| {np.median(rs):.2f}, "
+            f"found {found}/{n} = {found / n:.3f} [{lo:.3f}, {hi:.3f}]"
+        )

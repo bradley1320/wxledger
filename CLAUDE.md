@@ -134,6 +134,30 @@ adherence measurably drops.
   any within-run title gate must call `fdr.adjust` with that same constant. Do
   not accept "false discoveries clump, so a family-wise reading must expect
   more": under a global null FDR and the chance of any rejection are equal.
+- **Two warming series always co-trend, and that is not a finding.** Arkansas
+  nights and the Gulf of Mexico correlate at nearly one because the century
+  warmed: one fact counted twice, wearing the costume of a mechanism. Anything
+  correlating two series here detrends both first and tests the departures.
+  The shared trend is reported as a description and never carries a p-value.
+- **Detrend over the window being TESTED, not the series' full span.** ocean's
+  basin channels run from 1880 and a local composite from 1942; a channel
+  detrended over 1880-2026 and then cut to 1942-2025 still trends across the
+  window under test, while the local side does not. That asymmetry measured
+  0.0708 [0.0576, 0.0868] against a nominal 0.05, and cost 0.010 of false
+  positives to fix.
+- **A maximum over correlated candidates needs a null that keeps them
+  correlated.** ocean scores the best of eight lag candidates cut from one
+  basin. Drawing an independent surrogate per candidate makes the null's
+  maximum a max over eight INDEPENDENT draws, far above a max over eight
+  correlated ones, so the test goes conservative: mean p 0.60 where a
+  calibrated null gives 0.50. One Fourier phase screen shared across all
+  channels preserves every cross-spectrum and fixes it (surrogate.py).
+- **Linear detrending eats a swing as long as the record.** Two or more cycles
+  inside the window keep 92 percent of their amplitude or more; a swing whose
+  period IS the record keeps as little as 63 percent, because over part of its
+  phase it is very nearly a line. The Atlantic's 60-70 year swing against
+  records of 66-84 years is exactly that case, so ocean damps a real AMO-shaped
+  signal and reports a floor, not an estimate.
 - **A calibrated detector can be calibrated because it is deaf.** motifs fires
   at 0.006 under the null and detects an 8-sigma 5-day spike 6 percent of the
   time, flat in the spike's size. Downsampling to 6,000 points averages a short

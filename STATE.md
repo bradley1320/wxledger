@@ -39,6 +39,16 @@ believes it.*
   on record have all come since 2023") reproduces exactly. Level runs +0.083 C
   above NOAA's for documented reasons; see CLAUDE.md before quoting a number.
 
+- 2026-09-12: `ocean.py`, the covariate engine, and `surrogate.py` holding the
+  phase-randomisation both it and motifs use. Every local series against every
+  basin at every lag, both sides detrended, the lag search absorbed into the
+  statistic, Benjamini-Yekutieli across the family. 517 tests. Calibration
+  found three real bugs before the engine ever ran: independent surrogates per
+  candidate (mean p 0.60 against 0.50), detrending over the index's full span
+  rather than the tested window (0.0708 against nominal 0.05), and a
+  common-year intersection that deleted every candidate when one December put
+  winter a year behind. Final: **0.0608 [0.0487, 0.0758]**, mean p 0.4986.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -138,15 +148,19 @@ q 0.05, all from scan; none survived review.*
 7. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-8. **Nothing reads `sst_grid` yet.** The table is loaded and queryable but no
-   detector consults it, so the ocean cannot yet explain anything. The honest
-   way in is a covariate, not a new question: let `trend` and `sweep` carry an
-   optional regional SST series and report how much of a local trend survives
-   conditioning on it. Van Buren precipitation up 17 percent since 1990 is the
-   obvious first test. Lags matter (Gulf SST leads a rain season by months),
-   and both series are autocorrelated, so any correlation needs an
-   effective-sample-size correction or a phase-randomised null -- a naive
-   Pearson r between two trending series will be significant and meaningless.
+8. **ocean has one lead it cannot confirm, and the reason is power.** Van Buren
+   mean daily low against Gulf of Mexico summer SST, same year, r +0.370,
+   p 0.0073 -- the most physically sensible row on the list (a warm Gulf means
+   humid nights, and humidity is what stops nights cooling) and consistent with
+   the nights-warming finding. BY over 24 tests puts it at q 0.664, so nothing
+   is named. Precipitation and 1-inch rain days BOTH pick the previous winter's
+   Gulf at r about 0.27, p about 0.08, which is a coherent pattern rather than
+   one lucky test. The power probe says a true r of 0.34 is found only half the
+   time before multiplicity is charged, so this is exactly what a real link of
+   that size would look like. To move it: fewer, better-motivated tests rather
+   than more draws (the p floor is not the binding constraint -- q reachable is
+   0.0151), or a longer local record, or seasonal local series so the summer
+   question is asked directly instead of through an annual mean.
 9. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
 10. County polygons instead of centroid radii; Connecticut counties and Puerto
@@ -160,6 +174,28 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-12: **ocean detrends both sides and tests only the departures.**
+  Rejected testing the raw correlation: two warming series co-trend by
+  construction, so the answer is near 1 and means nothing, while looking
+  exactly like a mechanism. Rejected a high-pass filter, which would also
+  remove the multidecadal band where a real basin signal lives; linear only,
+  at the measured cost that a swing as long as the record keeps as little as
+  63 per cent of its amplitude. Rejected AAFT surrogates of the raw series:
+  a trend is not periodic, so phase randomisation of a trending series yields
+  surrogates with no trend and a null that is too easy to beat.
+- 2026-09-12: **One phase screen per draw, shared across a basin's seasons.**
+  Rejected an independent surrogate per lag candidate: the eight candidates are
+  one basin sliced four ways and shifted, so they are strongly correlated, and
+  a maximum over eight independent null draws sits far above a maximum over
+  eight correlated ones. Measured mean p 0.60 where a calibrated null gives
+  0.50. Shared phases leave every cross-spectrum untouched. Uses the plain
+  Fourier surrogate, not the amplitude-adjusted one, because rank-mapping each
+  channel back onto its own marginal is what would break that cross-structure.
+- 2026-09-12: **ocean is a separate detector, not a covariate bolted into
+  trend and sweep.** The earlier note here proposed the latter. Rejected on
+  contact: trend and sweep are 61 KB and 83 KB, the covariate question needs
+  its own null and its own family for FDR, and mixing it into either would
+  have made two already-audited calibrations depend on a third.
 - 2026-09-11: **`sst_grid` stores absolute SST; the baseline lives in the
   query.** Rejected storing anomalies: an anomaly is only meaningful against a
   stated reference, and a table of them inherits whatever baseline the file's

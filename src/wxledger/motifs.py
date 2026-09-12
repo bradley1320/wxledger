@@ -40,7 +40,7 @@ from typing import Any
 import duckdb
 import numpy as np
 
-from wxledger import homogeneity
+from wxledger import homogeneity, surrogate
 from wxledger.fdr import benjamini_hochberg
 from wxledger.findings import Finding
 
@@ -564,38 +564,11 @@ def _fill(arr: np.ndarray) -> np.ndarray | None:
     return np.interp(idx, idx[good], arr[good])
 
 
-def _aaft(filled: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """One amplitude-adjusted Fourier transform surrogate: the values of
-    `filled`, reordered by `_aaft_ranks`."""
-    return np.sort(filled)[_aaft_ranks(filled, rng)]
-
-
-def _aaft_ranks(filled: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """The rank permutation behind one AAFT surrogate.
-
-    Rank-map to a Gaussian, randomise every Fourier phase (keeping the DC and
-    Nyquist terms real, or the inverse transform is not a real series), then
-    rank-map back onto the original values. The result has the input's
-    marginal distribution exactly and its autocovariance approximately, and
-    no phase relationship at all -- so it keeps the annual cycle's amplitude
-    and the day-to-day memory while destroying every shape.
-    """
-    n = filled.size
-    order = np.argsort(filled, kind="stable")
-    ranks = np.empty(n, dtype=np.int64)
-    ranks[order] = np.arange(n)
-    gauss = np.sort(rng.standard_normal(n))[ranks]
-    spec = np.fft.rfft(gauss)
-    phases = rng.uniform(0.0, 2.0 * math.pi, spec.size)
-    new = np.abs(spec) * np.exp(1j * phases)
-    new[0] = spec[0].real
-    if n % 2 == 0:
-        new[-1] = abs(spec[-1]) * (1.0 if rng.random() < 0.5 else -1.0)
-    shaped = np.fft.irfft(new, n)
-    order2 = np.argsort(shaped, kind="stable")
-    ranks2 = np.empty(n, dtype=np.int64)
-    ranks2[order2] = np.arange(n)
-    return ranks2
+# The AAFT generator itself lives in surrogate.py: ocean.py needs the same
+# null for a different question, and a private name imported across modules
+# hides the one limit that matters (see that module on trending series).
+_aaft = surrogate.aaft
+_aaft_ranks = surrogate.aaft_ranks
 
 
 def _surrogate(

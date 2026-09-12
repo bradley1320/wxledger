@@ -71,7 +71,17 @@ PROG = "wxledger"
 # worked. `tracks` is the fourth engine and runs by default like the others: it
 # is the one that asks which place gets more tornadoes than its region, counted
 # as whole SPC tracks, which none of the other three can ask at all.
-DETECTORS = ("records", "anomaly", "seasonality", "trend", "scan", "tracks", "motifs", "sweep")
+DETECTORS = (
+    "records",
+    "anomaly",
+    "seasonality",
+    "trend",
+    "scan",
+    "tracks",
+    "motifs",
+    "sweep",
+    "ocean",
+)
 ALL = "all"
 # Detector -> the pyproject extra it needs. Named so the skip line can tell a
 # person what to install instead of just what failed.
@@ -262,6 +272,7 @@ _MIN_YEARS_KWARG = {
     "trend": "min_years",
     "motifs": "min_years",
     "sweep": "min_years",
+    "ocean": "min_years",
 }
 
 
