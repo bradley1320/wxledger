@@ -81,6 +81,33 @@ believes it.*
   [0.0479, 0.0749], mean p 0.4982. Runtime went from 32 s to 365 s; see next
   steps.
 
+- 2026-09-13: **Oklahoma replicates the autumn half, and rules out the obvious
+  mechanism.** Scanned statewide with ocean alone and nothing changed (`wxledger
+  scan --state OK --detectors ocean`: 265 stations, 108 tests, 466 s), against a
+  replication rule written down before the run -- a named summer or autumn
+  mean-daily-low link, positive, to the Gulf of Mexico or a box carrying its
+  moisture. **Autumn replicated:** SON mean daily low with Gulf of Mexico SON,
+  the basin and lag Van Buren named, r +0.522, p 1.9e-4, q 0.035 (Van Buren
+  r +0.545). **Summer did not:** JJA low with the Gulf r +0.337, p 0.049, q 1.0.
+  Summer was the question we went looking for; autumn was the one nobody did.
+  Oklahoma borders Van Buren and shares its weather, so this is good evidence
+  but not an independent climate; no station overlaps Van Buren's TMIN panel.
+  Oklahoma can build daytime highs, which Van Buren cannot, so the mechanism
+  test stated before the run was possible. On one identical 8-station panel,
+  1959-2025, autumn low tracks Gulf SON at r +0.462 (p 5e-5), autumn high at
+  r +0.355 (p 0.03), and the autumn diurnal range at **r +0.015, p 0.93**.
+  Humidity keeping nights warm predicted a clearly negative range correlation;
+  the range does not move. Warm-Gulf autumns warm Oklahoma's days and nights by
+  about the same number of degrees -- lows only score the higher r because they
+  are less noisy -- which is the signature of one large-scale warm pattern over
+  the Gulf and the southern plains together, not of Gulf moisture. Nor is the
+  direction established: a warm, settled autumn pattern heats the Gulf's surface
+  too. That diagnostic was a one-off script (fixed lag, one comparison,
+  uncorrected p, the detector's phase-randomised null), not a detector run.
+  Oklahoma's strongest finding is separate and was not pre-registered: autumn
+  mean daily HIGH with North Atlantic spring SST, r +0.564, q 0.003, a six-month
+  lead that may be the Atlantic's multidecadal phase, which detrending damps.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -180,27 +207,26 @@ q 0.05, all from scan; none survived review.*
 7. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-8. **The Van Buren nights-ocean finding is named, and needs three things before
-   it is believed.** The three named findings are one pattern seen three times,
-   not three discoveries: mean daily low tracking warm ocean temperature across
-   summer, autumn and nearly spring, from the same four stations.
-   **(a) Test it out of sample.** Seasonal questions were added BECAUSE the
-   annual summer result pointed there, so the summer finding is the question we
-   went looking for. The autumn findings were not, which makes them the more
-   trustworthy of the three. The clean confirmation is an area whose data did
-   not suggest the hypothesis -- Oklahoma is loaded -- run with nothing changed.
-   **(b) Separate humidity from a shared air mass.** A concurrent same-season
-   correlation cannot tell "a warm Gulf keeps nights humid and warm" from "one
-   warm pattern heats the Gulf's surface and Arkansas together". Daytime highs
-   are the test -- humidity lifts nights far more than afternoons, a shared air
-   mass lifts both -- but Van Buren's TMAX panel is 3 stations over 1993-2025
-   and never builds. Statewide Arkansas should have the stations for it.
-   **(c) Make the null fast where it matters.** 365 s on Van Buren against 32 s
-   before, nearly all in the per-draw Python loop of `_null_p` on the few tests
-   escalating to 512,000 draws -- precisely the interesting ones, so a statewide
-   run will be far slower. Vectorise the draws through one batched irfft. That
-   changes the RNG call order, so re-measure the calibration afterwards rather
-   than assuming it carried over.
+8. **The autumn nights-ocean link replicates, and it is not Gulf humidity.**
+   The out-of-sample test and the humidity-versus-air-mass test are both done,
+   in Oklahoma; see What's done. What remains:
+   **(a) A genuinely independent place.** Oklahoma borders Van Buren. The test
+   that can fail informatively is somewhere a Gulf-centred warm pattern should
+   not reach -- the northern plains, the Pacific Northwest. If autumn nights
+   there track Gulf SST too, the link is continental or hemispheric rather than
+   anything to do with the Gulf, which the named titles currently imply.
+   **(b) Say it in the output.** A named ocean finding on lows alone reads as a
+   moisture mechanism. Beside any named temperature link, show the matching
+   daytime-high and diurnal-range correlations as DESCRIPTION -- not as tested
+   rows, which would change the family and its calibration. Where the area
+   cannot build highs (Van Buren: 3 stations, 1993-2025), say that instead.
+   **(c) Make the null fast.** Oklahoma took 466 s, nearly all in `_null_p`'s
+   per-draw Python loop on escalating tests, the interesting ones. Vectorise
+   through one batched irfft; the RNG call order changes, so re-measure the
+   calibration rather than assuming it carried over.
+   **(d) Record Van Buren's ocean run.** It was run from a script, never
+   through `scan`, so the ledger holds no ocean findings for Van Buren and its
+   report will not show them.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.

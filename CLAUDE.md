@@ -182,6 +182,14 @@ adherence measurably drops.
   could separate "Gulf moisture keeps nights warm" from "one warm air mass heats
   everything", so no ocean result for this area can make that distinction. Do
   not lower MIN_OVERLAP to get it back; use a larger area.
+- **A night-temperature link to the ocean is not a humidity mechanism until the
+  day-night range says so.** Humidity lifts nights far more than afternoons;
+  one warm air mass lifts both. On one Oklahoma panel autumn lows track Gulf
+  SST at r +0.46 and highs at +0.36, which reads as "nights respond more" --
+  but the diurnal range correlates at +0.015, p 0.93. The lows' higher r is
+  lower noise, not a larger response in degrees. Compare through the range, in
+  raw units, on identical stations and years, before calling any
+  temperature-ocean link moisture.
 - **Two warming series always co-trend, and that is not a finding.** Arkansas
   nights and the Gulf of Mexico correlate at nearly one because the century
   warmed: one fact counted twice, wearing the costume of a mechanism. Anything
