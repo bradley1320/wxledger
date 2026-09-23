@@ -77,15 +77,40 @@ def phase_randomize(channels: np.ndarray, rng: np.random.Generator) -> np.ndarra
     rank-mapping each channel back onto its own marginal is exactly what would
     break the cross-structure this function exists to keep.
     """
+    return phase_randomize_ensemble(channels, 1, rng)[0]
+
+
+def phase_randomize_ensemble(channels: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:
+    """(n, n_channels, length): n independent phase_randomize surrogates.
+
+    Draw for draw the SAME surrogates as n successive phase_randomize calls,
+    not merely surrogates from the same distribution. Each draw takes its
+    phases and then its Nyquist coin from the generator in that order, and
+    a (draws, values) block of uniforms is filled row by row, so a null built
+    in blocks of any size -- one at a time included -- sees one sequence of
+    surrogates. That is what lets a caller choose a block size for speed
+    without moving a single p-value. uniform(0, 2 pi) is computed as
+    0.0 + 2 pi * u, and 0.0 + x is x, so scaling the unit draws here is the
+    same arithmetic.
+
+    scipy's inverse transform, not numpy's: on this project's 146-year
+    basins (2 x 73, a large prime factor) it is about twice as fast, and it
+    returned bit-identical series to numpy's when measured.
+    """
+    from scipy import fft
+
     if channels.ndim != 2:
         raise ValueError(f"expected (n_channels, n), got shape {channels.shape}")
-    n = channels.shape[1]
+    length = channels.shape[1]
     spec = np.fft.rfft(channels, axis=1)
-    rot = np.exp(1j * rng.uniform(0.0, 2.0 * math.pi, spec.shape[1]))
-    rot[0] = 1.0  # the DC term stays real or the inverse is not a real series
-    if n % 2 == 0:
-        rot[-1] = 1.0 if rng.random() < 0.5 else -1.0
-    return np.fft.irfft(spec * rot[None, :], n, axis=1)
+    k = spec.shape[1]
+    even = length % 2 == 0
+    u = rng.random((n, k + int(even)))
+    rot = np.exp(1j * ((2.0 * math.pi) * u[:, :k]))
+    rot[:, 0] = 1.0  # the DC term stays real or the inverse is not a real series
+    if even:
+        rot[:, -1] = np.where(u[:, k] < 0.5, 1.0, -1.0)
+    return fft.irfft(spec[None, :, :] * rot[:, None, :], length, axis=2)
 
 
 def aaft_ensemble(values: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:

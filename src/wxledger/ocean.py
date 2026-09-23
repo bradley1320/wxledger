@@ -105,6 +105,13 @@ MIN_OVERLAP = 40  # years of paired data before a correlation is worth a null
 N_SUR_START = 2_000
 N_SUR_MAX = 512_000
 MIN_HITS = 20
+# Surrogates are drawn and scored this many at a time. Speed only, never a p:
+# the draws are the same sequence at any block size (see _null_p). 64 measured
+# fastest on a 146-year basin in isolation, 20 us a draw against 151 for the
+# one-at-a-time loop it replaced (about 30 against 210 inside a real scan);
+# blocks of 1,024 ran at 32, because the stack of candidate rows then outgrows
+# the cache.
+NULL_BATCH = 64
 
 # Seasonal local series. Means and totals only: a season's threshold day-count
 # is structurally zero in the wrong season (100 F days in winter, frost days in
@@ -343,23 +350,27 @@ def _row_detrend(mat: np.ndarray) -> np.ndarray:
     window. Testing a de-trended series against a still-trending one is not the
     design, and it measured as a false-positive rate of 0.071 against a nominal
     0.05, worsening as the local series' memory lengthened.
+
+    Rows run along the LAST axis, so a (draws, candidates, years) stack is
+    detrended exactly as each of its (candidates, years) slices would be.
     """
-    n = mat.shape[1]
+    n = mat.shape[-1]
     xc = np.arange(n, dtype=np.float64)
     xc -= xc.mean()
-    centred = mat - mat.mean(axis=1, keepdims=True)
+    centred = mat - mat.mean(axis=-1, keepdims=True)
     slope = (centred @ xc) / float(xc @ xc)
-    return centred - slope[:, None] * xc[None, :]
+    return centred - slope[..., None] * xc
 
 
 def _row_z(mat: np.ndarray) -> np.ndarray:
-    """Standardize each row. A row with no spread becomes zeros, never NaN:
-    a NaN correlation would sort as the largest and win the maximum."""
-    mu = mat.mean(axis=1, keepdims=True)
-    sd = mat.std(axis=1, keepdims=True)
+    """Standardize each row, rows along the last axis. A row with no spread
+    becomes zeros, never NaN: a NaN correlation would sort as the largest and
+    win the maximum."""
+    mu = mat.mean(axis=-1, keepdims=True)
+    sd = mat.std(axis=-1, keepdims=True)
     bad = ~np.isfinite(sd) | (sd <= 0)
     out = (mat - mu) / np.where(bad, 1.0, sd)
-    out[bad[:, 0]] = 0.0
+    out[bad[..., 0]] = 0.0
     return out
 
 
@@ -386,8 +397,10 @@ class Candidates:
         self.local_keep = local_keep  # which local years the basin can cover
 
     def cut(self, channels: np.ndarray) -> np.ndarray:
-        """(n_candidate, n_local_years) from a (n_season, n_index_years) set."""
-        return channels[self.chan_of[:, None], self.take]
+        """(..., n_candidate, n_local_years) from a (..., n_season,
+        n_index_years) set; any leading axes, such as a block of surrogate
+        draws, are carried through."""
+        return channels[..., self.chan_of[:, None], self.take]
 
 
 def build_candidates(
@@ -484,6 +497,13 @@ def _null_p(
     what keeps the p honest -- the final sample is independent of the decision
     to draw it. The generator is not reset between passes, so each redraw is a
     fresh sample. n_max None means a fixed-size null of n_start.
+
+    Drawn and scored NULL_BATCH at a time, which changes the speed and not the
+    answer: phase_randomize_ensemble hands out the same surrogates in the same
+    order however they are blocked, so every p is the one the one-draw-at-a-time
+    loop returned -- the loop behind every p in the ledger before 2026-09-23,
+    and behind the calibration METHOD quotes. test_the_batched_null_is_the_per_draw_null
+    holds a copy of that loop and pins it.
     """
     cap = n_start if n_max is None else max(n_max, n_start)
     rng = np.random.default_rng(seed)
@@ -492,11 +512,12 @@ def _null_p(
     size = n_start
     while True:
         hits = 0
-        for _ in range(size):
-            sur = surrogate.phase_randomize(cand.channels, rng)
+        for start in range(0, size, NULL_BATCH):
+            sur = surrogate.phase_randomize_ensemble(
+                cand.channels, min(NULL_BATCH, size - start), rng
+            )
             r = _row_z(_row_detrend(cand.cut(sur))) @ local_z / n
-            if float(np.abs(r).max()) >= target:
-                hits += 1
+            hits += int(np.count_nonzero(np.abs(r).max(axis=-1) >= target))
         if hits >= min_hits or size >= cap:
             return (1 + hits) / (size + 1), size
         size = min(cap, size * 4)

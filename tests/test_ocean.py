@@ -420,6 +420,87 @@ def test_the_null_keeps_the_candidates_correlated_with_each_other():
     assert np.abs(mean_sur[off] - obs[off]).max() < 0.05, (obs, mean_sur)
 
 
+def _one_draw(channels, rng):
+    """One surrogate exactly as phase_randomize drew it until 2026-09-23:
+    rng.uniform phases, then a separate Nyquist coin for an even length."""
+    length = channels.shape[1]
+    spec = np.fft.rfft(channels, axis=1)
+    rot = np.exp(1j * rng.uniform(0.0, 2.0 * math.pi, spec.shape[1]))
+    rot[0] = 1.0
+    if length % 2 == 0:
+        rot[-1] = 1.0 if rng.random() < 0.5 else -1.0
+    return np.fft.irfft(spec * rot[None, :], length, axis=1)
+
+
+def _per_draw_null(local_z, cand, observed, *, n_start, seed, n_max=None, min_hits=20):
+    """The null as it shipped until 2026-09-23, one surrogate per Python
+    iteration. Every p in the ledger before then, and the calibration METHOD
+    quotes, came from this loop, so it stays here as the reference the batched
+    null has to reproduce."""
+    cap = n_start if n_max is None else max(n_max, n_start)
+    rng = np.random.default_rng(seed)
+    size = n_start
+    while True:
+        hits = 0
+        for _ in range(size):
+            sur = _one_draw(cand.channels, rng)
+            r = ocean._row_z(ocean._row_detrend(cand.cut(sur))) @ local_z / local_z.size
+            if float(np.abs(r).max()) >= abs(observed):
+                hits += 1
+        if hits >= min_hits or size >= cap:
+            return (1 + hits) / (size + 1), size
+        size = min(cap, size * 4)
+
+
+def test_a_surrogate_ensemble_is_the_single_draws_stacked():
+    """Blocking must not change WHICH surrogates are drawn. An even length
+    takes a Nyquist coin after its phases and an odd one does not, so both are
+    checked: a block that took the coins out of order would shuffle every draw
+    after the first while each one still looked like a fine surrogate."""
+    from wxledger import surrogate as sg
+
+    for length in (90, 91):
+        idx = _index(n=length, first=1930, seed=length)
+        cand = ocean.build_candidates(idx, np.arange(1940, 2010))
+        a = np.random.default_rng(3)
+        singly = np.stack([_one_draw(cand.channels, a) for _ in range(40)])
+        b = np.random.default_rng(3)
+        blocked = np.concatenate(
+            [sg.phase_randomize_ensemble(cand.channels, k, b) for k in (1, 7, 32)]
+        )
+        np.testing.assert_allclose(blocked, singly, rtol=0, atol=1e-12)
+        # and the generator is left exactly where forty single draws leave it
+        assert a.random() == b.random()
+
+
+def test_the_batched_null_is_the_per_draw_null(monkeypatch):
+    """The same (p, draws) as the one-draw loop, escalation included, at any
+    block size. Anything else and every p already in the ledger, and the
+    calibration in METHOD, would silently stop describing the detector."""
+    rng = np.random.default_rng(8)
+    cases = []
+    for length, link in ((90, 0.0), (91, 0.0), (90, 1.5), (91, 1.5)):
+        idx = _index(n=length, first=1930, seed=40 + length)
+        cand = ocean.build_candidates(idx, np.arange(1940, 2010))
+        local = rng.standard_normal(int(cand.local_keep.sum()))
+        # A planted link, so the escalation path is part of what is compared.
+        local = local + link * ocean._detrend(cand.cut(cand.raw)[2])
+        lz = ocean._z(ocean._detrend(local))
+        cases.append((lz, cand, ocean._best_lag(lz, cand)[0]))
+    want = [
+        _per_draw_null(lz, c, r, n_start=50, n_max=3200, seed=k)
+        for k, (lz, c, r) in enumerate(cases)
+    ]
+    assert {d for _p, d in want} >= {50, 3200}
+    for batch in (1, 7, ocean.NULL_BATCH, 5000):
+        monkeypatch.setattr(ocean, "NULL_BATCH", batch)
+        got = [
+            ocean._null_p(lz, c, r, n_start=50, n_max=3200, seed=k)
+            for k, (lz, c, r) in enumerate(cases)
+        ]
+        assert got == want, batch
+
+
 def test_seasonal_index_puts_december_in_the_next_winter(tmp_path):
     """A winter that straddles New Year is one winter. Dec 1949 is DJF 1950."""
     con = store.connect(tmp_path)

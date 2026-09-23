@@ -170,6 +170,31 @@ believes it.*
   Van Buren's named seasonal findings rest on 5 stations over 59 years; the
   "four stations" quoted before is its annual panel. 535 tests.
 
+- 2026-09-23: **ocean's null is vectorised, and not one p moved.** `_null_p`
+  drew one surrogate per Python iteration; it now scores them 64 at a time
+  from `surrogate.phase_randomize_ensemble`, which fills its uniforms row by
+  row -- each draw's phases, then its Nyquist coin -- and so hands out the
+  same surrogates in the same order at any block size. The generator order
+  the plan expected to change did not change, so the calibration carried over
+  by identity -- and the harness, re-run on the new null in 40 s, reproduced
+  METHOD's figures exactly: 72 of 1,200 at 0.0600, mean p 0.4982, power 13, 33
+  and 51 of 60. A test keeps a copy of the old loop and requires the same
+  (p, draws) at block sizes 1, 7, 64 and 5,000, and a read-only re-run of all
+  four scanned areas reproduced every p, draw count, r and q the old loop had
+  written to the ledger. Old loop against new, same data, same session: Van
+  Buren 300 s to 45 s, Oklahoma 362 s to 82 s,
+  Washington 196 s to 74 s, North Dakota 143 s to 45 s; the null itself
+  about 210 to 30 us a draw. Blocks of 64 beat 1,024, which outgrow the
+  cache. The inverse transform is scipy's, bit-identical to numpy's here and
+  twice as fast at this project's basin length: 146 years is 2 x 73, and that
+  large prime factor makes the transform three times slower than at 147, so
+  the null's cost moves with the calendar. The null is no longer most of a
+  scan: building the local composites, one query per station and element, is
+  now about 35 s of Oklahoma's 82 and 53 s of Washington's 74. The venv's
+  console-script launchers still pointed at `C:\Users\bradl\weather`, the
+  project's old directory name, so `uv run pytest` -- and the pre-commit hook
+  with it -- failed until the packages were reinstalled. 537 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -288,10 +313,7 @@ q 0.05, all from scan; none survived review.*
    daytime-high and diurnal-range correlations as DESCRIPTION -- not as tested
    rows, which would change the family and its calibration. Where the area
    cannot build highs (Van Buren: 3 stations, 1993-2025), say that instead.
-   **(c) Make the null fast.** Oklahoma took 466 s, nearly all in `_null_p`'s
-   per-draw Python loop on escalating tests, the interesting ones. Vectorise
-   through one batched irfft; the RNG call order changes, so re-measure the
-   calibration rather than assuming it carried over.
+   (The null that made each run take minutes is vectorised; see What's done.)
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.
