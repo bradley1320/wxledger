@@ -93,13 +93,19 @@ SELECT
     TRY_CAST(wid AS DOUBLE),
     TRY_CAST(ns AS INTEGER),
     -- SPC sometimes repeats a county across f1..f4 (05035, 05035, 05093), so
-    -- the list is de-duplicated; a track touches a county once.
-    list_distinct(list_filter(
-        [lpad(stf, 2, '0') || lpad(f1, 3, '0'), lpad(stf, 2, '0') || lpad(f2, 3, '0'),
-         lpad(stf, 2, '0') || lpad(f3, 3, '0'), lpad(stf, 2, '0') || lpad(f4, 3, '0')],
-        x -> right(x, 3) <> '000')),
+    -- each county is kept once, at its first appearance, in f1..f4 order.
+    -- Not list_distinct: it promises no order, and on Linux it reversed a list
+    -- that it kept in order on Windows, so the same file loaded differently.
+    list_filter(counties, (x, i) -> list_position(counties, x) = i),
     TRY_CAST(fc AS INTEGER)
-FROM read_csv(?, header = true, all_varchar = true)
+FROM (
+    SELECT *,
+        list_filter(
+            [lpad(stf, 2, '0') || lpad(f1, 3, '0'), lpad(stf, 2, '0') || lpad(f2, 3, '0'),
+             lpad(stf, 2, '0') || lpad(f3, 3, '0'), lpad(stf, 2, '0') || lpad(f4, 3, '0')],
+            x -> right(x, 3) <> '000') AS counties
+    FROM read_csv(?, header = true, all_varchar = true)
+)
 WHERE TRY_CAST(slat AS DOUBLE) IS NOT NULL
   AND TRY_CAST(slat AS DOUBLE) <> 0
   AND TRY_CAST(date AS DATE) IS NOT NULL
