@@ -108,6 +108,68 @@ believes it.*
   mean daily HIGH with North Atlantic spring SST, r +0.564, q 0.003, a six-month
   lead that may be the Atlantic's multidecadal phase, which detrending damps.
 
+- 2026-09-13: **Washington, across the Rockies, shows no autumn nights-Gulf
+  link, and the detector found El Nino there on its own.** Fetched statewide
+  (352 stations) and scanned with ocean alone, nothing changed (48 tests,
+  194 s), against a rule written before the run: a named positive autumn-low
+  link to the Gulf would mean the Gulf stands in for something hemispheric
+  rather than a regional pattern. It did not appear. Autumn (SON) mean daily
+  low with the Gulf of Mexico, best lag JJA, r +0.284, p 0.23, q 1.0 -- about
+  what the best of eight lags gives by chance over 61 years. So far the
+  nights-Gulf link is regional: Van Buren and Oklahoma, not Washington. A
+  non-result is weaker than a result, since a true r of 0.34 is found about
+  half the time.
+  The same run named spring (MAM) mean daily low with Nino 3.4 MAM, r +0.560,
+  q 0.002, consistent with the well-documented El Nino warmth of the Pacific
+  Northwest, and found without being pointed at it. That is this detector's
+  first positive control on real data, and it is what gives Washington's
+  silence on the Gulf some weight: the engine is not deaf there. Not counted
+  either way, as stated before the run: autumn low with the global box, r
+  +0.451, p 0.003, q 0.32, because the global box is mostly Pacific. The
+  day-night check had nothing to decompose -- on the 40-station panel it could
+  build (1996-2025, only 30 years, much shorter than the detector's 61) autumn
+  low against Gulf SON is r -0.09. Washington's own ocean, the northeast
+  Pacific, is not one of the six boxes, so its likeliest local driver cannot
+  appear at all.
+
+- 2026-09-14: **North Dakota is inconclusive: a similar-sized hint its family
+  cannot name.** Fetched (195 stations) and scanned with ocean alone, six boxes,
+  nothing changed (108 tests, 155 s), against a rule written before the run.
+  Autumn (SON) mean daily low with the Gulf of Mexico, r +0.455, p 0.0010,
+  q 0.29 -- under p 0.05 but not named, which the rule calls inconclusive; with
+  the Caribbean, r +0.430, p 0.0025, q 0.36. Nothing in North Dakota was named
+  at all. The size is close to Oklahoma's (+0.52) and Van Buren's (+0.55), but
+  the lag is not: North Dakota's autumn nights pick the Gulf's SUMMER, where both
+  southern areas named the same autumn. At the southern areas' own lag, SON Gulf
+  same year, the day-night panel (12 stations, 1944-2025) gives autumn low
+  r +0.254 (p 0.056), high +0.134, diurnal range -0.098 (p 0.44): weaker, and
+  nothing to decompose. Autumn highs and lows there move almost as one
+  (detrended r +0.81). Read: the pattern may reach the northern plains weakened
+  or shifted; this run can neither confirm that nor rule it out. These numbers
+  are the six-box run; re-running with more boxes changes every q.
+
+- 2026-09-14: **A seventh box, the northeast Pacific, and every area re-run.**
+  Added `northeast_pacific` (40-60 N, 160-125 W; 177 ocean cells) because no box
+  touched the Pacific Northwest's own coast, its edges fixed from the ocean mask
+  before any correlation with it was computed. Van Buren, Oklahoma, Washington
+  and North Dakota re-scanned through `scan`, which also put Van Buren's ocean
+  findings in the ledger for the first time; they had come from a script.
+  Families grew by a sixth (84, 126, 56 and 126 tests), and q was predicted
+  beforehand to rise about 20 percent at unchanged p. It did: Van Buren summer
+  nights with the Gulf 0.039 to 0.047, Oklahoma autumn nights with the Gulf
+  0.035 to 0.043. Every previously named finding survived, those two only just.
+  P-values were unchanged except the tropical Atlantic box's, whose seeds moved
+  with its place in the sorted box list. The new box named nothing anywhere.
+  Its strongest row is Washington's spring nights against their own coast,
+  r +0.459, p 0.0017, q 0.22, beside the El Nino link already named for that
+  season (r +0.560, q 0.002); El Nino also reaches northeast Pacific
+  temperature, so the two are not independent readings. For the south-central
+  autumn pattern it adds nothing: autumn nights against the northeast Pacific
+  are r +0.22, p 0.33 at Van Buren and r +0.34, p 0.029, q 1.0 in Oklahoma, so
+  the pattern is not visibly tied to the Pacific. Correction to earlier notes:
+  Van Buren's named seasonal findings rest on 5 stations over 59 years; the
+  "four stations" quoted before is its annual panel. 535 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -208,13 +270,19 @@ q 0.05, all from scan; none survived review.*
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
 8. **The autumn nights-ocean link replicates, and it is not Gulf humidity.**
-   The out-of-sample test and the humidity-versus-air-mass test are both done,
-   in Oklahoma; see What's done. What remains:
-   **(a) A genuinely independent place.** Oklahoma borders Van Buren. The test
-   that can fail informatively is somewhere a Gulf-centred warm pattern should
-   not reach -- the northern plains, the Pacific Northwest. If autumn nights
-   there track Gulf SST too, the link is continental or hemispheric rather than
-   anything to do with the Gulf, which the named titles currently imply.
+   The out-of-sample and humidity-versus-air-mass tests are done in Oklahoma,
+   and the far-place test in Washington, which found no link; see What's done.
+   What remains:
+   **(a) How far the pattern reaches -- unresolved.** Washington says the link
+   is regional, not a hemispheric proxy. North Dakota came back inconclusive: a
+   similar-sized autumn-nights hint (r +0.455, p 0.001) that its family cannot
+   name -- q 0.29 at six boxes, 0.35 at seven -- at a different lag from the
+   southern areas. Another place will
+   not settle it; power will. Either a denser northern-plains panel (South
+   Dakota and Nebraska with North Dakota), or a confirmatory run in a NEW area
+   that asks only the one question stated beforehand -- autumn nights against
+   Gulf SON, same year -- which removes the multiplicity charge honestly.
+   Narrowing the question on an area already scanned would not.
    **(b) Say it in the output.** A named ocean finding on lows alone reads as a
    moisture mechanism. Beside any named temperature link, show the matching
    daytime-high and diurnal-range correlations as DESCRIPTION -- not as tested
@@ -224,9 +292,6 @@ q 0.05, all from scan; none survived review.*
    per-draw Python loop on escalating tests, the interesting ones. Vectorise
    through one batched irfft; the RNG call order changes, so re-measure the
    calibration rather than assuming it carried over.
-   **(d) Record Van Buren's ocean run.** It was run from a script, never
-   through `scan`, so the ledger holds no ocean findings for Van Buren and its
-   report will not show them.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.

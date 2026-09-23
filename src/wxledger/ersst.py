@@ -93,6 +93,11 @@ REGIONS = {
     "tropical_atlantic": (0.0, 25.0, -60.0, -15.0),
     "north_atlantic": (0.0, 60.0, -80.0, -5.0),
     "nino34": (-5.0, 5.0, -170.0, -120.0),
+    # Gulf of Alaska and the water off British Columbia and Washington, added
+    # 2026-09-14 because no other box touches the Pacific Northwest's own coast.
+    # Edges fixed from the ocean mask alone (177 ocean cells, 26 land or ice,
+    # complete 1854 on) before any correlation with the box was computed.
+    "northeast_pacific": (40.0, 60.0, -160.0, -125.0),
 }
 
 

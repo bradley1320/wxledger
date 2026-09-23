@@ -190,6 +190,13 @@ adherence measurably drops.
   lower noise, not a larger response in degrees. Compare through the range, in
   raw units, on identical stations and years, before calling any
   temperature-ocean link moisture.
+- **Adding an ocean box moves every q.** A box enlarges every area's BY family,
+  and q scales with m * c(m): six boxes to seven raised q by about 20 percent at
+  unchanged p. Predicted and then measured on 2026-09-14 -- Van Buren summer
+  nights 0.039 to 0.047, Oklahoma autumn nights 0.035 to 0.043, both still named
+  but only just. Say so in the commit, re-run every area already reported, and
+  never read a finding that drops out after a box is added as evidence against
+  it. Adding a box also re-seeds any box that sorts after it.
 - **Two warming series always co-trend, and that is not a finding.** Arkansas
   nights and the Gulf of Mexico correlate at nearly one because the century
   warmed: one fact counted twice, wearing the costume of a mechanism. Anything

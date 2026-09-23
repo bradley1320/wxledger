@@ -362,6 +362,20 @@ def test_a_title_keeps_its_capitals():
     assert falls.startswith("Annual precipitation falls with Nino 3.4")
 
 
+def test_every_box_has_a_published_name():
+    """A box added to ersst.REGIONS without a display name falls back to its
+    snake_case key, which then prints in a published title."""
+    assert set(ersst.REGIONS) <= set(ocean.REGION_NAME)
+    ev = {
+        "series": "tmin_mean_SON",
+        "region": "northeast_pacific",
+        "names_direction": True,
+        "r": 0.4,
+        "lag_label": "SON same year",
+    }
+    assert ocean._title(ev).startswith("Autumn (SON) mean daily low rises with northeast Pacific")
+
+
 def test_the_null_pays_for_the_lag_search():
     """The max over candidates must be scored the same way in the null as in
     the observation. If the null scored a single candidate, adding candidates

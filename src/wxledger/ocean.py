@@ -72,10 +72,13 @@ DETECTOR = "ocean"
 # Benjamini-Yekutieli, and the honest reason is that the dependence here cannot
 # be argued either way rather than that it is known to be negative. Each test is
 # ONE two-sided max-|r| statistic, so sign never enters a p-value and the
-# both-tails argument sweep and tracks make does not apply. The basins are
-# nested and overlapping boxes -- caribbean inside tropical_atlantic inside
-# north_atlantic, all inside global -- which is positive dependence and would
-# license BH on that axis alone. But the family also crosses local series that
+# both-tails argument sweep and tracks make does not apply. The basins overlap
+# -- tropical_atlantic lies inside north_atlantic, the Caribbean box straddles
+# the North Atlantic box's western edge, and every box lies inside global --
+# and sea surface temperature is spatially coherent besides, which is positive
+# dependence and would license BH on that axis alone. (An earlier version of
+# this comment called the boxes nested, Caribbean inside tropical Atlantic;
+# their coordinates say otherwise.) But the family also crosses local series that
 # are related by construction and in opposite directions (frost days against
 # mean daily low), and BH's PRDS condition has to hold across the WHOLE family,
 # not one axis of it. BY costs power, measured in METHOD; it is the price of not
@@ -121,6 +124,7 @@ REGION_NAME = {
     "tropical_atlantic": "tropical Atlantic",
     "north_atlantic": "North Atlantic",
     "nino34": "Nino 3.4",
+    "northeast_pacific": "northeast Pacific",
 }
 TITLE_Q = 0.05
 SST_FIRST_YEAR = 1880  # before this ERSST is interpolation; see ersst.py
@@ -159,7 +163,12 @@ is never read as finished.
 by season, with December counted into the following year's winter. A season
 missing a month is not a season and is dropped. The basins are geography, not
 hypotheses: global, Gulf of Mexico, Caribbean, tropical Atlantic, North
-Atlantic, Nino 3.4.
+Atlantic, Nino 3.4, northeast Pacific. The northeast Pacific was added on
+2026-09-14, after a Washington scan, because it is the ocean on that state's own
+coast and none of the other six touch it. Its edges are plain geography, fixed
+from the ocean mask before any correlation with it was computed. A link between
+it and a Pacific Northwest area is the least surprising thing it can report, and
+weighs accordingly.
 
 **Both sides are detrended first, and this is the design.** Two warming series
 always co-trend; Arkansas nights and the Gulf of Mexico correlate at nearly one
@@ -234,8 +243,9 @@ silence here as "not demonstrated", never as "not there".
 
 **Multiple testing.** Benjamini-Yekutieli across the run's family. Not because
 the dependence is known to be negative -- each test is one two-sided max-|r|
-statistic, so sign never enters a p-value, and the basins are nested boxes,
-which is positive dependence -- but because the family also crosses local series
+statistic, so sign never enters a p-value, and the basins overlap in a spatially
+coherent ocean, which is positive dependence -- but because the family also
+crosses local series
 related in opposite directions by construction, and Benjamini-Hochberg's
 condition has to hold across the whole family rather than one axis of it. BY is
 the price of not asserting a dependence structure nobody has checked, and it
