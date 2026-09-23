@@ -195,6 +195,29 @@ believes it.*
   project's old directory name, so `uv run pytest` -- and the pre-commit hook
   with it -- failed until the packages were reinstalled. 537 tests.
 
+- 2026-09-23: **The day-night check is in the detector.** Beside every named
+  link on a mean daily low or high, ocean now puts the stations that report
+  both on one panel over the same years, averages them in degrees rather than
+  z-scores, and sets the lows, the highs and the day-night range against the
+  same basin at the same lag, each with a slope in degrees per degree. It is
+  description: it runs after the family is settled, never joins it, and its
+  p-values are uncorrected. Where no paired panel reaches 40 years it says it
+  cannot tell night from day, rather than dropping out. On real data, with every
+  p and q in the ledger unchanged, and the four areas re-scanned so the ledger
+  carries it:
+  Oklahoma's autumn nights with the Gulf land on the same 8-station 1959-2025
+  panel the one-off script used and reproduce it -- low r +0.47, high +0.35,
+  range +0.01, p 0.95 -- now in degrees: lows +1.44 C and highs +1.49 C per
+  degree of Gulf anomaly. Oklahoma's autumn nights with the previous autumn's
+  global SST read the same way (range r +0.06). Van Buren cannot build it and
+  says so: 13 stations report both, but no 40-year span has 3 of them together.
+  Two things it showed that nobody asked. Oklahoma's autumn HIGHS with North
+  Atlantic spring SST widen the range -- highs +3.7 C per C, lows +1.3, range
+  +2.4, r +0.46, p 0.001 -- the pattern of drier, sunnier autumns rather than
+  of one air mass. Washington's spring nights with El Nino widen it slightly
+  too, days +1.17 C per C against nights +0.79 (range r +0.32, p 0.06; 23
+  stations, 1986-2025). Both uncorrected. 541 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -297,6 +320,8 @@ q 0.05, all from scan; none survived review.*
 8. **The autumn nights-ocean link replicates, and it is not Gulf humidity.**
    The out-of-sample and humidity-versus-air-mass tests are done in Oklahoma,
    and the far-place test in Washington, which found no link; see What's done.
+   The null is vectorised and the day-night check is in the detector, so a new
+   area costs a minute or two and says for itself whether a link is moisture.
    What remains:
    **(a) How far the pattern reaches -- unresolved.** Washington says the link
    is regional, not a hemispheric proxy. North Dakota came back inconclusive: a
@@ -308,12 +333,14 @@ q 0.05, all from scan; none survived review.*
    that asks only the one question stated beforehand -- autumn nights against
    Gulf SON, same year -- which removes the multiplicity charge honestly.
    Narrowing the question on an area already scanned would not.
-   **(b) Say it in the output.** A named ocean finding on lows alone reads as a
-   moisture mechanism. Beside any named temperature link, show the matching
-   daytime-high and diurnal-range correlations as DESCRIPTION -- not as tested
-   rows, which would change the family and its calibration. Where the area
-   cannot build highs (Van Buren: 3 stations, 1993-2025), say that instead.
-   (The null that made each run take minutes is vectorised; see What's done.)
+   **(b) A lead the day-night check turned up, not a finding.** Oklahoma's
+   autumn highs with North Atlantic spring SST widen the day-night range
+   (+2.4 C per C, r +0.46, p 0.001 uncorrected), and Oklahoma's autumn rain
+   falls with the North Atlantic (r -0.33, p 0.052, q 1.0, at SON rather than
+   MAM). Together that reads like drier, sunnier autumns when the Atlantic is
+   warm -- plausibly its multidecadal phase, which detrending damps. Nobody
+   asked it; if it is to count, it has to be asked as a stated question
+   somewhere it has not been looked at, as (a) describes.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.

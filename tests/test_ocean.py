@@ -639,27 +639,7 @@ def _store_with_signal(tmp_path, *, coupling: float, seed: int = 0):
     con = store.connect(tmp_path)
     rng = np.random.default_rng(seed)
     years = np.arange(1930, 2021)
-    # an ocean-like index: persistent, trending, with a multidecadal swing
-    idx = np.zeros(years.size)
-    for k in range(1, years.size):
-        idx[k] = 0.75 * idx[k - 1] + rng.standard_normal() * 0.4
-    idx += 0.004 * np.arange(years.size) + 0.25 * np.sin(np.arange(years.size) / 11.0)
-    # Each season gets its own offset and its own noise, so the four channels
-    # are correlated but NOT identical. Giving every month one value collapses
-    # the eight lag candidates to two and the best-of-eight statistic -- the
-    # detector's signature mechanism -- is never exercised.
-    season_of = {12: 0, 1: 0, 2: 0, 3: 1, 4: 1, 5: 1, 6: 2, 7: 2, 8: 2, 9: 3, 10: 3, 11: 3}
-    wobble = rng.standard_normal((4, years.size)) * 0.35
-    grid = []
-    for k, y in enumerate(years):
-        for m in range(1, 13):
-            # December drives the FOLLOWING year's DJF, so shift it forward
-            base_k = min(k + 1, years.size - 1) if m == 12 else k
-            s = season_of[m]
-            v = idx[base_k] + wobble[s, base_k]
-            for lat in (20.0, 26.0):
-                grid.append((int(y), m, lat, -90.0, float(v)))
-    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", grid)
+    idx = _gulf_grid(con, rng, years)
 
     # daily_obs goes in through the Arrow bridge, never executemany: the
     # fixture is ~130k rows and executemany costs about 10 ms each.
@@ -688,6 +668,74 @@ def _store_with_signal(tmp_path, *, coupling: float, seed: int = 0):
             "element": np.full(sum(v.size for v in val_col), "PRCP"),
             "value": np.concatenate(val_col),
             "unit": np.full(sum(v.size for v in val_col), "mm"),
+        }
+    )
+    con.register("_obs", store.ArrowStream(frame))
+    con.execute(
+        "INSERT INTO daily_obs SELECT station_id, date, element, value, unit, NULL, NULL FROM _obs"
+    )
+    con.unregister("_obs")
+    return con
+
+
+def _gulf_grid(con, rng, years):
+    """Load a Gulf-of-Mexico sst_grid and return the annual index behind it."""
+    # an ocean-like index: persistent, trending, with a multidecadal swing
+    idx = np.zeros(years.size)
+    for k in range(1, years.size):
+        idx[k] = 0.75 * idx[k - 1] + rng.standard_normal() * 0.4
+    idx += 0.004 * np.arange(years.size) + 0.25 * np.sin(np.arange(years.size) / 11.0)
+    # Each season gets its own offset and its own noise, so the four channels
+    # are correlated but NOT identical. Giving every month one value collapses
+    # the eight lag candidates to two and the best-of-eight statistic -- the
+    # detector's signature mechanism -- is never exercised.
+    season_of = {12: 0, 1: 0, 2: 0, 3: 1, 4: 1, 5: 1, 6: 2, 7: 2, 8: 2, 9: 3, 10: 3, 11: 3}
+    wobble = rng.standard_normal((4, years.size)) * 0.35
+    grid = []
+    for k, y in enumerate(years):
+        for m in range(1, 13):
+            # December drives the FOLLOWING year's DJF, so shift it forward
+            base_k = min(k + 1, years.size - 1) if m == 12 else k
+            s = season_of[m]
+            v = idx[base_k] + wobble[s, base_k]
+            for lat in (20.0, 26.0):
+                grid.append((int(y), m, lat, -90.0, float(v)))
+    con.executemany("INSERT INTO sst_grid VALUES (?, ?, ?, ?, ?)", grid)
+    return idx
+
+
+def _store_with_temperatures(tmp_path, *, night: float, day: float, seed: int = 1):
+    """A store whose daily lows carry `night` degrees per unit of the Gulf
+    index and whose highs carry `day`. night == day is one warm air mass;
+    day == 0 is warmth that reaches only the nights, as moisture would."""
+    con = store.connect(tmp_path)
+    rng = np.random.default_rng(seed)
+    years = np.arange(1930, 2021)
+    idx = _gulf_grid(con, rng, years)
+    sid_col, date_col, el_col, val_col = [], [], [], []
+    for s in range(4):
+        sid = f"T{s + 1}"
+        con.execute(
+            "INSERT INTO stations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [sid, 35.4 + s * 0.01, -94.3, 130.0, "AR", f"STATION {s}", None, None, None],
+        )
+        for k, y in enumerate(years):
+            days = np.arange(np.datetime64(f"{int(y)}-01-01"), np.datetime64(f"{int(y) + 1}-01-01"))
+            # each station-year's own weather, separately for night and day
+            low = 10.0 + night * idx[k] + rng.standard_normal() * 0.4
+            high = 22.0 + day * idx[k] + rng.standard_normal() * 0.4
+            for element, level in (("TMIN", low), ("TMAX", high)):
+                sid_col.append(np.full(days.size, sid))
+                date_col.append(days)
+                el_col.append(np.full(days.size, element))
+                val_col.append(level + rng.standard_normal(days.size) * 2.0)
+    frame = pl.DataFrame(
+        {
+            "station_id": np.concatenate(sid_col),
+            "date": np.concatenate(date_col),
+            "element": np.concatenate(el_col),
+            "value": np.concatenate(val_col),
+            "unit": np.full(sum(v.size for v in val_col), "degC"),
         }
     )
     con.register("_obs", store.ArrowStream(frame))
@@ -827,6 +875,158 @@ def test_an_unreachable_family_never_names_a_direction(linked_store):
     assert not any(f.evidence["reachable"] for f in found)
     assert not any(f.evidence["names_direction"] for f in found)
     assert any("whatever the data said" in f.detail for f in found)
+
+
+# ------------------------------------------------------------- day and night
+
+
+def _day_night_members(rng, x, years, *, night, day, n_stations=5, no_highs=()):
+    """tmin_mean_SON and tmax_mean_SON members as _station_members builds them:
+    lows carry `night` degrees per unit of x and highs `day`, over weather the
+    day and the night share and weather each keeps to itself."""
+    shared = rng.standard_normal(years.size) * 0.6
+    own_night = rng.standard_normal(years.size) * 0.25
+    own_day = rng.standard_normal(years.size) * 0.25
+    lows, highs = [], []
+    for s in range(n_stations):
+        sid = f"D{s}"
+        jitter = rng.standard_normal((2, years.size)) * 0.2
+        low = 8.0 + s + night * x + shared + own_night + jitter[0]
+        high = 20.0 + s + day * x + shared + own_day + jitter[1]
+        lows.append({"station": sid, "years": years, "values": low, "stats": {}})
+        if sid not in no_highs:
+            highs.append({"station": sid, "years": years, "values": high, "stats": {}})
+    return {"tmin_mean_SON": lows, "tmax_mean_SON": highs}
+
+
+SON_LINK = {"series": "tmin_mean_SON", "lag_label": "SON same year", "region": "gulf_of_mexico"}
+
+
+def test_the_day_night_panel_pairs_each_station_with_itself_in_degrees():
+    """Highs beside the SAME station's lows, on the years it reports both, and
+    in degrees: highs that swing three times as far as the lows must composite
+    to three times the lows. Standardizing would make them equal, and equal is
+    exactly the illusion the check exists to remove."""
+    years = np.arange(1940, 2020)
+    rng = np.random.default_rng(2)
+    lows, highs = [], []
+    for s in range(4):
+        anomaly = rng.standard_normal(years.size)
+        # station climates 100 C apart, which must not leak into the composite
+        lows.append({"station": f"P{s}", "years": years, "values": 100.0 * s + anomaly})
+        highs.append({"station": f"P{s}", "years": years, "values": 110.0 * s + 3 * anomaly})
+    for m in (*lows, *highs):
+        m["stats"] = {}
+    # P3's highs start five years late, and a station with highs but no lows
+    # has nothing to pair with.
+    highs[3] = dict(highs[3], years=years[5:], values=highs[3]["values"][5:])
+    highs.append({"station": "HIGHS_ONLY", "years": years, "values": years * 0.0, "stats": {}})
+    panel = ocean._day_night_panel(lows, highs, min_years=30)
+    assert panel["built"], panel
+    assert panel["n_stations"] == 4
+    assert panel["window"] == [1940, 2019]
+    np.testing.assert_allclose(panel["high"], 3 * panel["low"], atol=1e-9)
+    np.testing.assert_allclose(panel["range"], panel["high"] - panel["low"])
+    assert np.abs(panel["low"]).max() < 5  # anomalies, not 0 / 100 / 200 / 300
+
+
+def test_day_night_tells_moisture_from_one_air_mass():
+    """One warm air mass lifts lows and highs by the same degrees and leaves
+    the range where it was; moisture lifts the lows alone and narrows it. The
+    lows correlate IDENTICALLY in both worlds, which is why a named link on
+    lows cannot tell them apart and the range can."""
+    index = _index(n=90, first=1930, seed=7)
+    years = np.arange(1940, 2020)
+    x = index["SON"][1][10:]
+    air = ocean._day_night(
+        _day_night_members(np.random.default_rng(1), x, years, night=1.0, day=1.0),
+        SON_LINK,
+        index,
+        min_years=30,
+        seed=0,
+    )
+    wet = ocean._day_night(
+        _day_night_members(np.random.default_rng(1), x, years, night=1.0, day=0.0),
+        SON_LINK,
+        index,
+        min_years=30,
+        seed=0,
+    )
+    assert air["built"] and wet["built"]
+    assert (air["n_stations"], air["n_years"]) == (5, 80)
+    assert air["low"] == wet["low"]
+    assert air["low"]["c_per_c"] == pytest.approx(1.0, abs=0.2)
+    assert air["high"]["c_per_c"] == pytest.approx(1.0, abs=0.2)
+    assert abs(air["range"]["c_per_c"]) < 0.15 and abs(air["range"]["r"]) < 0.3
+    assert wet["high"]["c_per_c"] == pytest.approx(0.0, abs=0.2)
+    assert wet["range"]["c_per_c"] == pytest.approx(-1.0, abs=0.15)
+    assert wet["range"]["r"] < -0.5 and wet["range"]["p"] < 0.01
+
+
+def test_day_night_says_so_when_highs_cannot_join_the_lows():
+    """Van Buren's case: lows on a long panel, highs too thin to pair with
+    them. The check has to say it cannot tell night from day -- never drop out
+    silently, and never fall back to the lows alone."""
+    index = _index(n=90, first=1930, seed=7)
+    years = np.arange(1940, 2020)
+    x = index["SON"][1][10:]
+    thin = _day_night_members(
+        np.random.default_rng(1), x, years, night=1.0, day=1.0, no_highs=("D0", "D1", "D2")
+    )
+    dn = ocean._day_night(thin, SON_LINK, index, min_years=30, seed=0)
+    assert not dn["built"]
+    text = ocean._day_night_text(SON_LINK, dn, "Gulf of Mexico")
+    assert text.startswith("- Day and night cannot be told apart here: 2 station(s)"), text
+    assert "says nothing about which" in text
+    # Enough stations, but their shared years are too short to correlate.
+    full = _day_night_members(np.random.default_rng(1), x, years, night=1.0, day=1.0)
+    short = {
+        name: [dict(m, years=m["years"][-35:], values=m["values"][-35:]) for m in rows]
+        for name, rows in full.items()
+    }
+    dn = ocean._day_night(short, SON_LINK, index, min_years=30, seed=0)
+    assert not dn["built"]
+    assert "no span of 40 or more years" in dn["reason"], dn
+
+
+@pytest.fixture(scope="module")
+def warm_nights_store(tmp_path_factory):
+    return _store_with_temperatures(tmp_path_factory.mktemp("nights"), night=2.0, day=0.0)
+
+
+def test_the_day_night_check_rides_only_on_named_temperature_links(warm_nights_store):
+    """Beside every named mean-daily-low or -high link and nowhere else, and
+    never inside the family: the q that named the link must be the q it would
+    have had without the check."""
+    found = ocean.run(
+        warm_nights_store,
+        _sel(stations=("T1", "T2", "T3", "T4")),
+        min_years=30,
+        n_sur=800,
+        n_sur_max=800,
+        regions=("gulf_of_mexico",),
+        baseline=BASE,
+    )
+    assert found
+    named_lows = [
+        f
+        for f in found
+        if f.evidence["names_direction"] and f.evidence["series"].startswith("tmin_mean")
+    ]
+    assert named_lows, "the planted night warming should have been named"
+    for f in found:
+        ev = f.evidence
+        base = ocean._series_parts(ev["series"])[0]
+        assert ("day_night" in ev) == (ev["names_direction"] and base in ocean.DAY_NIGHT_BASES)
+        assert ev["n_within_run"] == len(found)
+        json.dumps(ev, allow_nan=False)
+    for f in named_lows:
+        dn = f.evidence["day_night"]
+        assert dn["built"], dn
+        # warmth planted in the nights only: lows move, highs do not, range narrows
+        assert dn["low"]["c_per_c"] > 1.0 and abs(dn["high"]["c_per_c"]) < 0.5, dn
+        assert dn["range"]["r"] < -0.5, dn
+        assert "Day and night, on one panel" in f.detail
 
 
 # --------------------------------------------------------- measurement harness

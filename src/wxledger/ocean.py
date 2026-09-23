@@ -113,6 +113,11 @@ MIN_HITS = 20
 # the cache.
 NULL_BATCH = 64
 
+# A named link on one of these gets the day-night check beside it (_day_night).
+DAY_NIGHT_BASES = ("tmin_mean", "tmax_mean")
+# Far above any test's own seed, so the check never redraws a test's surrogates.
+_DAY_NIGHT_SEED = 7_000_000
+
 # Seasonal local series. Means and totals only: a season's threshold day-count
 # is structurally zero in the wrong season (100 F days in winter, frost days in
 # summer), carries no variance, and would only be dropped.
@@ -276,6 +281,20 @@ and gains from being asked directly -- and several seasons carrying one signal
 together is exactly what a step-up procedure rewards. A signal that is genuinely
 annual now shares its correction with seasonal questions it did not need.
 
+**Day and night, beside a named temperature link.** A link found in mean daily
+lows alone reads as moisture holding nights warm, and it can as easily be one
+warm air mass heating days and nights together, the lows scoring the higher r
+only because they are quieter -- which is what one Oklahoma panel showed. So
+beside every named link on a mean daily low or high, the stations that report
+both are put on one panel over the same years, averaged in degrees rather than
+standardized, and the lows, the highs and the day-night range between them are
+each set against the same basin at the same lag, with a slope in degrees per
+degree. Moisture narrows the range, one air mass leaves it where it was, and
+drier, sunnier weather widens it. None of this enters the family or moves a q:
+it is description, its lag is the one the search chose, and its p-values are
+uncorrected. Where no such panel reaches 40 years, the finding says it cannot
+tell the two apart.
+
 **What a finding is not.** A correlation between detrended departures says two
 things move together. Nothing is randomised in the world, so a real basin link
 and a third thing driving both are identical to this engine -- and the Pacific
@@ -401,6 +420,18 @@ class Candidates:
         n_index_years) set; any leading axes, such as a block of surrogate
         draws, are carried through."""
         return channels[..., self.chan_of[:, None], self.take]
+
+    def only(self, j: int) -> Candidates:
+        """Candidate j alone. The basin's channels are kept whole, so a
+        surrogate of it is drawn exactly as for the full set."""
+        return Candidates(
+            self.channels,
+            self.raw,
+            self.take[j : j + 1],
+            self.chan_of[j : j + 1],
+            [self.labels[j]],
+            self.local_keep,
+        )
 
 
 def build_candidates(
@@ -654,20 +685,20 @@ def _label(series: str) -> str:
     return f"{SEASON_WORD[season]} ({season}) {plain}"
 
 
-def local_composites(
+def _station_members(
     con: duckdb.DuckDBPyConnection,
     sel: Any,
     *,
     min_years: int,
     current_year: int,
     seasonal: bool = True,
-) -> dict[str, dict[str, Any]]:
-    """series name -> {years, values, n_stations, window}, one area composite
-    each, built by trend's own machinery so the two engines cannot drift apart.
+) -> dict[str, list[dict[str, Any]]]:
+    """series name -> one member per station that can carry it, after trend's
+    break screen: {station, years, values, stats}.
 
-    Station series are standardized before they are averaged: a composite of
-    raw millimetres is dominated by whichever station is wettest, and a
-    departure correlation should not be.
+    Kept apart from the compositing because a composite has forgotten which
+    station said what, and the day-night check needs each station's highs
+    beside that same station's lows.
     """
     stations = list(dict.fromkeys(sel.stations))
     names = list(trend.SERIES)
@@ -693,7 +724,37 @@ def local_composites(
                 )
                 if years.size >= min_years:
                     # "stats" is trend._restrict's contract, which fills it in.
-                    members[name].append({"years": years, "values": values, "stats": {}})
+                    members[name].append(
+                        {"station": sid, "years": years, "values": values, "stats": {}}
+                    )
+    return members
+
+
+def local_composites(
+    con: duckdb.DuckDBPyConnection,
+    sel: Any,
+    *,
+    min_years: int,
+    current_year: int,
+    seasonal: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """series name -> {years, values, n_stations, window}, one area composite
+    each, built by trend's own machinery so the two engines cannot drift apart.
+
+    Station series are standardized before they are averaged: a composite of
+    raw millimetres is dominated by whichever station is wettest, and a
+    departure correlation should not be.
+    """
+    members = _station_members(
+        con, sel, min_years=min_years, current_year=current_year, seasonal=seasonal
+    )
+    return _composites(members, min_years=min_years)
+
+
+def _composites(
+    members: dict[str, list[dict[str, Any]]], *, min_years: int
+) -> dict[str, dict[str, Any]]:
+    """The compositing half of local_composites, over _station_members."""
     out: dict[str, dict[str, Any]] = {}
     for name, rows in members.items():
         if len(rows) < trend.MIN_STATIONS:
@@ -728,6 +789,169 @@ def local_composites(
                 "n_stations_min_year": int(counts.min()),
                 "window": [lo, hi],
             }
+    return out
+
+
+# ------------------------------------------------------------ day and night
+
+
+def _series_parts(series: str) -> tuple[str, str]:
+    """(base, suffix): 'tmin_mean_SON' is ('tmin_mean', '_SON'), and an annual
+    'tmax_mean' is ('tmax_mean', '')."""
+    if series in trend.SERIES:
+        return series, ""
+    base, season = series.rsplit("_", 1)
+    return base, f"_{season}"
+
+
+def _day_night_panel(
+    lows: list[dict[str, Any]], highs: list[dict[str, Any]], *, min_years: int
+) -> dict[str, Any]:
+    """Highs and lows on ONE panel: the stations reporting both, on the years
+    each reports both, windowed and restricted as every composite here is, and
+    averaged in DEGREES.
+
+    Degrees, not the z-scores the detector composites. Whether days or nights
+    respond more to the ocean is a question about degrees; standardizing each
+    series first answers a different one, which series is quieter, and that is
+    how a night-temperature link came to read as a humidity mechanism when the
+    nights were merely less noisy. The window has to reach MIN_OVERLAP years on
+    its own, because a shorter one could not carry a correlation at all.
+
+    {"built": False, "reason": ...} when no such panel exists.
+    """
+    by_station = {m["station"]: m for m in highs}
+    paired = []
+    for low in lows:
+        high = by_station.get(low["station"])
+        if high is None:
+            continue
+        years, a, b = np.intersect1d(
+            low["years"], high["years"], assume_unique=True, return_indices=True
+        )
+        if years.size >= min_years:
+            # "values" are the lows, so trend._restrict clips and screens them;
+            # the highs follow the same years, found again through "all_years".
+            paired.append(
+                {
+                    "station": low["station"],
+                    "years": years,
+                    "values": low["values"][a],
+                    "high": high["values"][b],
+                    "all_years": years,
+                    "stats": {},
+                }
+            )
+    if len(paired) < trend.MIN_STATIONS:
+        return {
+            "built": False,
+            "reason": (
+                f"{len(paired)} station(s) here report highs and lows together for "
+                f"{min_years} or more years, and a panel needs {trend.MIN_STATIONS}"
+            ),
+        }
+    need = max(min_years, MIN_OVERLAP)
+    window = trend._balanced_window(paired, min_stations=trend.MIN_STATIONS, min_years=need)
+    if window is None:
+        return {
+            "built": False,
+            "reason": (
+                f"{len(paired)} stations report both, but no span of {need} or more years "
+                f"has {trend.MIN_STATIONS} of them reporting together"
+            ),
+        }
+    lo, hi = window
+    low_rows, high_rows = [], []
+    for m in trend._restrict(paired, lo, hi):
+        high = m["high"][(m["all_years"] >= lo) & (m["all_years"] <= hi)]
+        low_rows.append((m["years"], m["values"] - m["values"].mean()))
+        high_rows.append((m["years"], high - high.mean()))
+    years, low, _counts = trend._composite(low_rows, min_stations=trend.MIN_STATIONS)
+    _years, high, _counts = trend._composite(high_rows, min_stations=trend.MIN_STATIONS)
+    if years.size < MIN_OVERLAP:
+        return {
+            "built": False,
+            "reason": (
+                f"the {len(low_rows)} stations reporting both over {lo}-{hi} leave "
+                f"{years.size} years with {trend.MIN_STATIONS} or more of them, under the "
+                f"{MIN_OVERLAP} a correlation needs"
+            ),
+        }
+    return {
+        "built": True,
+        "years": years,
+        "low": low,
+        "high": high,
+        # Each station contributes its high and its low for the same years, so
+        # the mean of the differences is the difference of the means.
+        "range": high - low,
+        "n_stations": len(low_rows),
+        "window": [lo, hi],
+    }
+
+
+def _day_night(
+    members: dict[str, list[dict[str, Any]]],
+    ev: dict[str, Any],
+    index: dict[str, tuple[np.ndarray, np.ndarray]],
+    *,
+    min_years: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Beside a named temperature link: on one panel of stations and years, do
+    the lows, the highs and the range between them move with that basin at that
+    lag, and by how many degrees per degree?
+
+    Moisture holding nights warm lifts lows more than highs and so narrows the
+    range; one warm air mass lifts both and leaves the range where it was.
+    That is the only thing here that can tell them apart, and a named link on
+    lows alone cannot. On the Oklahoma panel that prompted this, autumn lows
+    tracked the Gulf at r +0.46 and highs at +0.36 while the range sat at
+    +0.015: the lows scored higher because they were quieter, not because they
+    moved more.
+
+    DESCRIPTION, never a test. The three correlations are not in the family --
+    adding them would change every q and the calibration -- the lag is the one
+    the search chose for the finding, and each p is uncorrected, from the
+    detector's own null at that single lag.
+    """
+    _base, suffix = _series_parts(ev["series"])
+    panel = _day_night_panel(
+        members.get(f"tmin_mean{suffix}", []),
+        members.get(f"tmax_mean{suffix}", []),
+        min_years=min_years,
+    )
+    if not panel["built"]:
+        return {"built": False, "reason": panel["reason"]}
+    cand = build_candidates(index, panel["years"])
+    if cand is None or ev["lag_label"] not in cand.labels:
+        return {
+            "built": False,
+            "reason": "the ocean record does not reach the paired panel's years at this lag",
+        }
+    one = cand.only(cand.labels.index(ev["lag_label"]))
+    basin = _row_detrend(one.cut(one.channels))  # (1, n_years), degrees C
+    out: dict[str, Any] = {
+        "built": True,
+        "n_stations": panel["n_stations"],
+        "window": panel["window"],
+        "n_years": int(cand.local_keep.sum()),
+        "lag_label": ev["lag_label"],
+    }
+    for k, part in enumerate(("low", "high", "range")):
+        departures = _detrend(panel[part][cand.local_keep])
+        local_z = _z(departures)
+        if local_z is None:
+            out[part] = None
+            continue
+        r = float((_row_z(basin) @ local_z / local_z.size)[0])
+        part_seed = _DAY_NIGHT_SEED + 3 * seed + k
+        p, _draws = _null_p(local_z, one, r, n_start=N_SUR_START, seed=part_seed)
+        out[part] = {
+            "r": _fmt(r),
+            "c_per_c": _fmt(float(np.polyfit(basin[0], departures, 1)[0])),
+            "p": _fmt(p, 6),
+        }
     return out
 
 
@@ -803,12 +1027,43 @@ def _detail(ev: dict[str, Any]) -> str:
                 f"bar is q {ev['q_lone_reachable']}, above {TITLE_Q}. Only several links "
                 "clearing together could have been."
             )
+    if ev.get("day_night") is not None:
+        lines.append(_day_night_text(ev, ev["day_night"], region))
     lines += [
         "",
         "A correlation is not a mechanism. Nothing is randomised here, so a real "
         "basin link and a third thing driving both look identical to this detector.",
     ]
     return "\n".join(lines)
+
+
+def _day_night_text(ev: dict[str, Any], dn: dict[str, Any], region: str) -> str:
+    """The day-night check as the reader meets it, one bullet in the detail."""
+    _base, suffix = _series_parts(ev["series"])
+    if not dn["built"]:
+        return (
+            f"- Day and night cannot be told apart here: {dn['reason']}. A link seen in "
+            "highs or lows alone cannot separate moisture holding nights warm from one warm "
+            "air mass heating days and nights together, so this finding says nothing about "
+            "which."
+        )
+
+    def moves(label: str, part: dict[str, Any] | None) -> str:
+        if part is None:
+            return f"the {label} does not vary on this panel"
+        return f"the {label} moves {part['c_per_c']:+.2f} C (r {part['r']:+.2f}, p {part['p']:.2g})"
+
+    return (
+        f"- Day and night, on one panel: the {dn['n_stations']} stations here reporting both, "
+        f"{dn['window'][0]}-{dn['window'][1]} ({dn['n_years']} years), at the same lag. Per "
+        f"degree of {region} departure, {moves(_label(f'tmin_mean{suffix}'), dn['low'])}; "
+        f"{moves(_label(f'tmax_mean{suffix}'), dn['high'])}; and "
+        f"{moves('day-night range', dn['range'])}. Moisture holding nights warm lifts lows "
+        "more than highs and narrows the range; one warm air mass lifts both and leaves the "
+        "range where it was; drier, sunnier weather widens it. Description, not a test: "
+        "none of the three is in the family, the lag is the one the search chose for this "
+        "finding, and each p is uncorrected."
+    )
 
 
 def _apply_within_run_q(f: Finding, q: float, m: int) -> Finding:
@@ -842,9 +1097,10 @@ def run(
         return []
     if con.execute("SELECT 1 FROM sst_grid LIMIT 1").fetchone() is None:
         return []  # nothing loaded; `fetch --sst` has not been run
-    locals_ = local_composites(
+    members = _station_members(
         con, sel, min_years=min_years, current_year=dt.date.today().year, seasonal=seasonal
     )
+    locals_ = _composites(members, min_years=min_years)
     if not locals_:
         return []
     indices = {}
@@ -863,6 +1119,7 @@ def run(
         return []
 
     findings: list[Finding] = []
+    seeds: list[int] = []
     for si, (name, loc) in enumerate(sorted(locals_.items())):
         for ri, region in enumerate(sorted(indices)):
             if loc["years"].size < MIN_OVERLAP:
@@ -876,13 +1133,14 @@ def run(
             if local_z is None:
                 continue
             r, j = _best_lag(local_z, cand)
+            test_seed = seed + 1000 * si + ri
             p, draws = _null_p(
                 local_z,
                 cand,
                 r,
                 n_start=n_sur,
                 n_max=n_sur_max,
-                seed=seed + 1000 * si + ri,
+                seed=test_seed,
             )
             lag_label = cand.labels[j]
             trends = _co_trend(values, cand.cut(cand.raw)[j])
@@ -913,6 +1171,7 @@ def run(
                     evidence=ev,
                 )
             )
+            seeds.append(test_seed)
     if not findings:
         return []
     reach = _reachable(len(findings), max(n_sur, n_sur_max))
@@ -924,4 +1183,13 @@ def run(
         f.evidence["reachable"] = bool(reach["reachable"])
         f.evidence["lone_reachable"] = bool(reach["lone_reachable"])
         _apply_within_run_q(f, q, len(findings))
+    # After the family is settled, and outside it: the check describes a named
+    # link and must not become one more test in the family it was named by.
+    for f, test_seed in zip(findings, seeds, strict=True):
+        ev = f.evidence
+        if ev["names_direction"] and _series_parts(ev["series"])[0] in DAY_NIGHT_BASES:
+            ev["day_night"] = _day_night(
+                members, ev, indices[ev["region"]], min_years=min_years, seed=test_seed
+            )
+            f.detail = _detail(ev)
     return findings

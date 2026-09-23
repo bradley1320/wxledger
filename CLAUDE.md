@@ -189,7 +189,8 @@ adherence measurably drops.
   but the diurnal range correlates at +0.015, p 0.93. The lows' higher r is
   lower noise, not a larger response in degrees. Compare through the range, in
   raw units, on identical stations and years, before calling any
-  temperature-ocean link moisture.
+  temperature-ocean link moisture. `ocean._day_night` does this beside every
+  named link and stays outside the family; never promote it into the family.
 - **Adding an ocean box moves every q.** A box enlarges every area's BY family,
   and q scales with m * c(m): six boxes to seven raised q by about 20 percent at
   unchanged p. Predicted and then measured on 2026-09-14 -- Van Buren summer
