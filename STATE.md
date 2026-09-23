@@ -218,6 +218,30 @@ believes it.*
   too, days +1.17 C per C against nights +0.79 (range r +0.32, p 0.06; 23
   stations, 1986-2025). Both uncorrected. 541 tests.
 
+- 2026-09-23: **CI was red for twelve days and nobody could see it locally.**
+  Every push from 55ee40a (2026-09-11) failed the same test: spc de-duplicated
+  a track's counties with DuckDB's list_distinct, which promises no order and
+  reversed the list on Linux while keeping it on Windows. The commit hook runs
+  a fast subset without test_spc and CI is advisory, so it never blocked.
+  Fixed in 8d8dd3f by keeping first appearances in f1..f4 order; nothing reads
+  that column, so no finding moved. CI green again. The three dependabot PRs
+  opened 2026-09-18 failed on it too and need a rebase.
+
+- 2026-09-23: **`stated`, the confirmatory half of the ocean engine.** It asks
+  only the questions given with `--ask` -- a series, a basin, ONE lag and the
+  sign expected -- through ocean's own composite and null, one-sided in the
+  stated direction, the questions asked together one BY family. It runs alone
+  and only when named, never under `all`, whose later scans would replace its
+  rows, and its questions are recorded with the scan parameters, so the same
+  area asked something else is refused without --overwrite. A question the
+  area cannot answer comes back as not asked, with the reason. Measured
+  through the production path: 0.0450 [0.0347, 0.0583] under no link, mean p
+  0.512; power 0.53 / 0.83 / 0.97 at median r 0.23 / 0.33 / 0.45, against the
+  ocean search's 0.22 / 0.55 / 0.85. Checked on Oklahoma, already scanned, so
+  as machinery only: asked Oklahoma's two named links back as stated
+  questions, it returns their r exactly (+0.522, +0.564) on the same panels.
+  559 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -300,7 +324,10 @@ q 0.05, all from scan; none survived review.*
    Benjamini-Hochberg; motifs rows sort by station name within tied q, so
    the lowest-p row ranks 273rd and never shows; `_wind_stations` cannot see
    the Oklahoma Mesonet; the break screen misses observation-time changes
-   that alter variability without moving the mean.
+   that alter variability without moving the mean; ocean decides
+   `names_direction` on a q already rounded to four places, so a q of
+   0.05004 would be named (none sits in that band today; stated decides on
+   the unrounded q).
 4. **motifs is nearly deaf.** Conservative (0.006 under the null) but it finds
    an 8-sigma 5-day spike 6 percent of the time, flat in the spike's size.
    Profile short windows at full resolution rather than after downsampling to

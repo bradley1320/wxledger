@@ -3,6 +3,7 @@
     wxledger fetch  --place "Van Buren, AR" --radius 50mi
     wxledger fetch  --county 05033 | --county "Crawford, AR" | --state AR
     wxledger scan   <same area flags> [--detectors all | records,scan,sweep]
+    wxledger scan   <same area flags> --detectors stated --ask SERIES:REGION:SEASON:SIGN
     wxledger report <same area flags> [--out out]
     wxledger status
 
@@ -57,6 +58,14 @@ in one document with an exit code of 0 and nothing on stderr.
 The provenance is per (detector, area), not per row, so a report can still
 mix selections silently once a detector is re-scanned: see
 report.load_findings in contract_changes_needed.
+
+`stated` is the exception to "every detector by default". It asks only the
+questions given to it with --ask, each written down before the area's data were
+looked at, and it runs alone and only when named. In `all`, a later exploratory
+scan of the same area would replace its rows -- erasing the one kind of result a
+search cannot produce -- so it is not there, and its questions are recorded with
+the scan's parameters: asking the same area a different set is refused without
+--overwrite.
 """
 
 from __future__ import annotations
@@ -82,6 +91,8 @@ DETECTORS = (
     "sweep",
     "ocean",
 )
+# Run only when named, alone, and never by `all`: see the module docstring.
+ON_REQUEST = ("stated",)
 ALL = "all"
 # Detector -> the pyproject extra it needs. Named so the skip line can tell a
 # person what to install instead of just what failed.
@@ -149,7 +160,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--overwrite",
         action="store_true",
-        help="replace candidates written under different --min-years or --radius",
+        help="replace candidates written under different --min-years, --radius or --ask",
+    )
+    p.add_argument(
+        "--ask",
+        action="append",
+        metavar="SERIES:REGION:SEASON[-1]:SIGN",
+        help=(
+            "a question stated beforehand, for --detectors stated, which runs alone and never "
+            "under 'all': e.g. tmin_mean_SON:gulf_of_mexico:SON:+ asks whether autumn nights "
+            "rise with the Gulf's autumn in the same year (SON-1 would be the year before). "
+            "Repeat it for several; the questions asked together are one family"
+        ),
     )
 
     p = sub.add_parser("report", help="write the area's findings as markdown and CSV")
@@ -273,19 +295,49 @@ _MIN_YEARS_KWARG = {
     "motifs": "min_years",
     "sweep": "min_years",
     "ocean": "min_years",
+    "stated": "min_years",
 }
 
 
 def _wanted_detectors(text: str) -> tuple[list[str], list[str]]:
-    """(detectors to run, unknown names). 'all' expands to DETECTORS, and a
-    list is de-duplicated while keeping the order the user typed."""
+    """(detectors to run, unknown names). 'all' expands to DETECTORS -- never
+    to ON_REQUEST -- and a list is de-duplicated while keeping the order the
+    user typed."""
     names = [d.strip() for d in text.split(",") if d.strip()]
     out: list[str] = []
     for name in names:
         for d in DETECTORS if name == ALL else [name]:
             if d not in out:
                 out.append(d)
-    return out, sorted(set(out) - set(DETECTORS))
+    return out, sorted(set(out) - set(DETECTORS) - set(ON_REQUEST))
+
+
+def _stated_questions(args: argparse.Namespace, wanted: list[str]) -> tuple[tuple, int]:
+    """(the parsed --ask questions, exit code). `stated` runs alone and only
+    with questions, and --ask means nothing to any other detector. Checked
+    before the area resolves, so a typo costs nothing."""
+    asks = list(getattr(args, "ask", None) or [])
+    if "stated" not in wanted:
+        if asks:
+            print(f"{PROG}: --ask is for --detectors stated", file=sys.stderr)
+            return (), 2
+        return (), 0
+    if wanted != ["stated"]:
+        print(
+            f"{PROG}: stated runs alone; a stated question is its own scan, never part of another",
+            file=sys.stderr,
+        )
+        return (), 2
+    if not asks:
+        print(f"{PROG}: --detectors stated needs at least one --ask", file=sys.stderr)
+        return (), 2
+    from wxledger import stated
+
+    try:
+        return stated.parse_questions(asks), 0
+    except ValueError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr)
+        return (), 2
 
 
 def _accepted_kwargs(fn, kwargs: dict[str, object]) -> dict[str, object]:
@@ -392,8 +444,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if unknown:
         print(f"unknown detector(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
+    questions, rc = _stated_questions(args, wanted)
+    if rc:
+        return rc
     sel = _resolve(con, args)
     params = _selection_params(sel, args)
+    if questions:
+        # Part of the selection: the same area asked something else is a
+        # different scan, and must not quietly replace this one's answers.
+        params["ask"] = [q.spec for q in questions]
     print(
         f"{_describe_selection(sel, params)}: {len(sel.stations)} station(s), "
         f"{len(sel.counties)} county(ies)"
@@ -412,6 +471,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
     for name in wanted:
         started = time.perf_counter()
         wants = {_MIN_YEARS_KWARG[name]: args.min_years} if name in _MIN_YEARS_KWARG else {}
+        if name == "stated":
+            wants["questions"] = questions
         try:
             mod = importlib.import_module(f"wxledger.{name}")
             run = getattr(mod, "run", None)

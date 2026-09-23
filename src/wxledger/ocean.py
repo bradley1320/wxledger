@@ -511,11 +511,18 @@ def _null_p(
     seed: int,
     n_max: int | None = None,
     min_hits: int = MIN_HITS,
+    direction: int = 0,
 ) -> tuple[float, int]:
-    """(two-sided p, the draw count that p was computed on). The OCEAN is
-    randomised, not the local series: the null being rejected is "this basin's
-    departures are unrelated to this place's", and randomising the side whose
-    structure is better understood keeps the local series' own oddities out.
+    """(p, the draw count that p was computed on). The OCEAN is randomised,
+    not the local series: the null being rejected is "this basin's departures
+    are unrelated to this place's", and randomising the side whose structure is
+    better understood keeps the local series' own oddities out.
+
+    direction 0 is two-sided, the largest |r| over the candidates, which is
+    what every question this engine enumerates for itself gets. +1 or -1 is
+    one-sided, the largest r in that direction, and exists for one case only:
+    a question whose sign was stated before its data were seen (stated.py).
+    Choosing the side after looking would halve a p for nothing.
 
     One phase screen per draw, shared across the basin's seasons, then cut into
     candidates exactly as the observation was -- so every draw is scored by the
@@ -536,10 +543,12 @@ def _null_p(
     and behind the calibration METHOD quotes. test_the_batched_null_is_the_per_draw_null
     holds a copy of that loop and pins it.
     """
+    if direction not in (-1, 0, 1):
+        raise ValueError(f"direction must be -1, 0 or +1, not {direction!r}")
     cap = n_start if n_max is None else max(n_max, n_start)
     rng = np.random.default_rng(seed)
     n = local_z.size
-    target = abs(observed)
+    target = abs(observed) if direction == 0 else direction * observed
     size = n_start
     while True:
         hits = 0
@@ -548,7 +557,8 @@ def _null_p(
                 cand.channels, min(NULL_BATCH, size - start), rng
             )
             r = _row_z(_row_detrend(cand.cut(sur))) @ local_z / n
-            hits += int(np.count_nonzero(np.abs(r).max(axis=-1) >= target))
+            stat = np.abs(r) if direction == 0 else direction * r
+            hits += int(np.count_nonzero(stat.max(axis=-1) >= target))
         if hits >= min_hits or size >= cap:
             return (1 + hits) / (size + 1), size
         size = min(cap, size * 4)

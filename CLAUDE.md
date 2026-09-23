@@ -191,6 +191,10 @@ adherence measurably drops.
   raw units, on identical stations and years, before calling any
   temperature-ocean link moisture. `ocean._day_night` does this beside every
   named link and stays outside the family; never promote it into the family.
+- **A stated question counts only if it was committed before its area's data
+  were fetched.** `stated` cannot check that; git can. Commit the questions,
+  the rule and the exact command first, run nothing else on that area until
+  the answer is recorded, and never re-ask a scanned area to narrow its search.
 - **Adding an ocean box moves every q.** A box enlarges every area's BY family,
   and q scales with m * c(m): six boxes to seven raised q by about 20 percent at
   unchanged p. Predicted and then measured on 2026-09-14 -- Van Buren summer
