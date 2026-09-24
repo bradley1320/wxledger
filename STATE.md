@@ -242,6 +242,30 @@ believes it.*
   questions, it returns their r exactly (+0.522, +0.564) on the same panels.
   559 tests.
 
+- 2026-09-23: **Kansas confirms both stated questions, and both day-night
+  predictions with them.** Stated and pushed in f1d4485 at 19:05 CDT, before
+  `fetch --state KS` ran (395 stations, no errors); then the registered command
+  exactly, and nothing else on Kansas. **Q1**, autumn nights with Gulf of Mexico
+  SON, same year: r +0.417 on 52 stations, 1956-2025, one-sided p 1.8e-4,
+  q 2.7e-4 -- confirmed. **Q2**, autumn highs with North Atlantic MAM, same
+  year: r +0.454 on 39 stations, 1923-2025, p 2.1e-5, q 6.4e-5 -- confirmed.
+  The day-night split, described beforehand as a flat range for Q1 and a
+  widening one for Q2, came back exactly so, on one 34-station 1951-2025 panel:
+  Q1 lows +1.21 and highs +1.27 C per degree of Gulf anomaly, range +0.06
+  (r +0.02, p 0.92) -- one warm air mass, as in Oklahoma, not moisture; Q2
+  highs +3.45 and lows +1.31 C per degree of North Atlantic anomaly, range
+  +2.14 (r +0.41, p 0.002) -- the drier, sunnier-autumn pattern Oklahoma showed.
+  The south-central link weakens northward, Van Buren +0.55, Oklahoma +0.52,
+  Kansas +0.42, North Dakota +0.25 on its own panel at this lag, which is what
+  "a southern-plains pattern fading northward" predicts. Q2's window opens in
+  1923, inside ERSST's interpolated era, so the output now says so on every
+  finding that opens before 1950; on the post-1951 panel Kansas highs still
+  track the North Atlantic at r +0.53, so the confirmation does not rest on the
+  filled decades. Two output fixes went in with the record, and the registered
+  command was re-run to write them, returning identical numbers: the day-night
+  text said "the lag the search chose" over a stated lag, and neither detector
+  carried the pre-1950 caveat CLAUDE.md requires. 560 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -344,27 +368,23 @@ q 0.05, all from scan; none survived review.*
 7. The `station-break` tag fires on a break anywhere in the record, which is
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
-8. **The autumn nights-ocean link replicates, and it is not Gulf humidity.**
-   The out-of-sample and humidity-versus-air-mass tests are done in Oklahoma,
-   and the far-place test in Washington, which found no link; see What's done.
-   The null is vectorised and the day-night check is in the detector, so a new
-   area costs a minute or two and says for itself whether a link is moisture.
-   What remains:
-   **(a) How far the pattern reaches -- stated for Kansas, not yet run.**
-   Washington says the link is regional, not a hemispheric proxy. North Dakota
-   came back inconclusive: a similar-sized autumn-nights hint (r +0.455,
-   p 0.001) that its family cannot name -- q 0.29 at six boxes, 0.35 at seven
-   -- at a different lag from the southern areas. Another scanned place would
-   not settle it; one question asked where nothing has been looked at can.
-   Kansas is that question's Q1; see Decisions, 2026-09-23. Narrowing the
-   question on an area already scanned would not do.
-   **(b) A lead the day-night check turned up, not a finding.** Oklahoma's
-   autumn highs with North Atlantic spring SST widen the day-night range
-   (+2.4 C per C, r +0.46, p 0.001 uncorrected), and Oklahoma's autumn rain
-   falls with the North Atlantic (r -0.33, p 0.052, q 1.0, at SON rather than
-   MAM). Together that reads like drier, sunnier autumns when the Atlantic is
-   warm -- plausibly its multidecadal phase, which detrending damps. Stated
-   for Kansas as Q2 of the same registration.
+8. **The autumn nights-ocean link is confirmed outside the search, and it is
+   not Gulf humidity.** Named by search in Van Buren, replicated in Oklahoma,
+   confirmed as a stated question in Kansas, absent in Washington, a hint in
+   North Dakota; in all three south-central areas days warm with the nights.
+   Its North Atlantic companion -- warm Atlantic springs, drier and sunnier
+   southern-plains autumns -- is confirmed in Kansas too. What remains:
+   **(a) Where it stops.** r falls from about 0.55 to 0.25 between Arkansas and
+   North Dakota. One more stated question in Nebraska or South Dakota would
+   place the fade; a scanned area would not.
+   **(b) What the North Atlantic link is.** Highs move nearly three times as
+   far as lows, and Oklahoma's autumn rain falls with the Atlantic (r -0.33,
+   p 0.052, unnamed). If this is the Atlantic's multidecadal phase drying
+   southern-plains autumns, SON precipitation should fall with it wherever
+   the highs rise -- a stated question for the next new area. Detrending damps
+   a 60-70 year swing, so any AMO-shaped link here is a floor, not an estimate.
+   **(c) Kansas is open now.** Its stated answer is recorded, so a full scan
+   of Kansas is exploration again, and none of it can change these two rows.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.
