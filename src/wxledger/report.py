@@ -181,8 +181,11 @@ _DETECTOR_RANK_SQL = (
     + " ".join(f"WHEN '{d}' THEN {i}" for i, d in enumerate(DETECTOR_ORDER))
     + f" ELSE {len(DETECTOR_ORDER)} END"
 )
+# Tied q-values are common -- BY's step-up gives whole runs of rows the same q
+# -- and a tie used to fall through to the station name, so motifs' lowest-p row
+# ranked 273rd and never reached the summary's twenty. p breaks the tie first.
 ORDER_SQL = (
-    "ORDER BY (f.q_value IS NULL), f.q_value ASC NULLS LAST, "
+    "ORDER BY (f.q_value IS NULL), f.q_value ASC NULLS LAST, f.p_value ASC NULLS LAST, "
     f"{_DETECTOR_RANK_SQL}, f.detector, f.subject, f.title"
 )
 
@@ -527,8 +530,10 @@ def _sorted_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     tested-first by q, then descriptive by detector and subject."""
 
     def key(r: dict[str, Any]) -> tuple:
+        p = _num(r.get("p_value"))
         return (
             *_q_key(r),
+            math.inf if p is None else p,
             _detector_rank(str(r.get("detector") or "")),
             str(r.get("subject") or ""),
             str(r.get("title") or ""),
@@ -780,6 +785,41 @@ def fmt_effect_row(r: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- head and summary
 
 
+def fdr_method(detector: str) -> str:
+    """'bh' or 'by': the FDR procedure the detector module declares, read the
+    way cli reads it, so the document names the correction each family actually
+    got. A module that cannot be imported or declares none is 'bh', the
+    default every detector was written to."""
+    if not detector.isidentifier():
+        return "bh"
+    try:
+        mod = importlib.import_module(f"wxledger.{detector}")
+    except Exception:
+        return "bh"
+    method = getattr(mod, "FDR", "bh")
+    return method if method in ("bh", "by") else "bh"
+
+
+def _q_methods(detectors: list[str]) -> str:
+    """'Benjamini-Hochberg for records and trend; Benjamini-Yekutieli, ...'."""
+    by_method: dict[str, list[str]] = {"bh": [], "by": []}
+    for d in detectors:
+        by_method[fdr_method(d)].append(d)
+
+    def names(ds: list[str]) -> str:
+        return ds[0] if len(ds) == 1 else ", ".join(ds[:-1]) + " and " + ds[-1]
+
+    parts = []
+    if by_method["bh"]:
+        parts.append(f"Benjamini-Hochberg for {names(by_method['bh'])}")
+    if by_method["by"]:
+        parts.append(
+            f"Benjamini-Yekutieli for {names(by_method['by'])}, whose families can pull in "
+            "opposite directions, where Benjamini-Hochberg's guarantee does not hold"
+        )
+    return "; ".join(parts)
+
+
 def _how_to_read(rows: list[dict[str, Any]]) -> str:
     n_tests: dict[str, int] = {}
     for r in rows:
@@ -793,7 +833,7 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
         )
         or "none in this area"
     )
-    # One BH family per detector is the contract every detector is written to,
+    # One FDR family per detector is the contract every detector is written to,
     # and it is also the one thing this document does to the arithmetic: n
     # families each controlled at 0.05 is not one document controlled at 0.05.
     # Under the global null with independent tests, Simes' identity makes each
@@ -804,6 +844,8 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
     # 0.326, against the 0.302 the formula gives. Stating it is the difference
     # between a reader who discounts one loud row in a quiet report and a
     # reader who believes it.
+    ordered = sorted(n_tests, key=_detector_rank)
+    methods = f": {_q_methods(ordered)}" if ordered else ""
     n_families = len({str(r.get("detector") or "") for r in rows if _is_tested(r)})
     family_note = ""
     if n_families > 1:
@@ -821,9 +863,9 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
             "- **Candidate.** Every row is a claim the scan could not rule out on its own. "
             "Review tries to kill each one (station history, reporting change, known climate "
             "signal, chance given how many tests ran); nothing here is a conclusion.",
-            f"- **q.** Benjamini-Hochberg false-discovery rate within one detector run for this "
-            f"area (tests per detector: {tests}). A q of 0.05 means about one row in twenty at "
-            f"that level is chance. A raw p is never shown on its own.{family_note}",
+            f"- **q.** False-discovery rate within one detector run for this area (tests per "
+            f"detector: {tests}){methods}. A q of 0.05 means about one row in twenty at that "
+            f"level is chance. A raw p is never shown on its own.{family_note}",
             "- **Effect.** records: record-high days to record-low days (H:L) in the window. "
             "seasonality: percent of the county's storm days that would have to move to match "
             "the baseline calendar, and the shift of the peak in days (negative = earlier). "
@@ -859,15 +901,9 @@ def _how_to_read(rows: list[dict[str, Any]]) -> str:
 
 
 def _summary_table(rows: list[dict[str, Any]], label: str, ctx: _Ctx | None = None) -> str:
-    tested = sorted(
-        (r for r in rows if _is_tested(r)),
-        key=lambda r: (
-            *_q_key(r),
-            _detector_rank(str(r.get("detector") or "")),
-            str(r.get("subject") or ""),
-            str(r.get("title") or ""),
-        ),
-    )
+    # The one ordering, not a copy of it: a copy here kept breaking q ties by
+    # station name after _sorted_rows learned to break them by p.
+    tested = _sorted_rows([r for r in rows if _is_tested(r)])
     if not tested:
         return "No tested findings: every row in this area is descriptive."
     shown, dropped = _summary_rows(tested)
@@ -2387,7 +2423,8 @@ SCAN_LEGEND = (
     "Expected is not events per unit area: an area with more roads and more people reports more "
     "of everything, so the baseline is this place's own share of ALL reports in the same period, "
     "or a stratum chosen to be reportable at a constant rate (a tornado rated F1/EF1 and up, hail "
-    "with a measured size). Relative risk is observed over expected on that baseline. A cluster "
+    "with a measured size). Relative risk is observed over expected inside the cluster against "
+    "the same outside it, on that baseline. A cluster "
     "is named by the counties it covers, and the counties are the claim -- the radius is how the "
     "search was cut, not a boundary anybody drew."
 )

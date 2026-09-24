@@ -1032,7 +1032,7 @@ def _detail(ev: dict[str, Any]) -> str:
             lines.append(
                 f"- The title claims nothing because this p does not survive the family. "
                 f"Across {ev['n_within_run']} tests in this run, {FDR.upper()} puts it at "
-                f"q = {ev['q_within_run']}, above the {TITLE_Q} bar. The correlation is "
+                f"q = {ev['q_within_run']:.4g}, above the {TITLE_Q} bar. The correlation is "
                 "reported because it is what the data said; it is not named because one "
                 "test of many at this p is what chance produces."
             )
@@ -1105,7 +1105,10 @@ def _day_night_text(
 
 def _apply_within_run_q(f: Finding, q: float, m: int) -> Finding:
     ev = f.evidence
-    ev["q_within_run"] = _fmt(q, 4)
+    # Eight places, so the number that decides naming is the q itself: rounded
+    # to four, a q of 0.05004 published as 0.05 and was named. The detail prints
+    # it to four figures.
+    ev["q_within_run"] = _fmt(q, 8)
     ev["n_within_run"] = m
     ev["names_direction"] = bool(ev["reachable"] and ev["q_within_run"] <= TITLE_Q)
     f.title = _title(ev)

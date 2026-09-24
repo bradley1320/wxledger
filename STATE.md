@@ -323,6 +323,29 @@ believes it.*
   21-22 Feb 2013 blizzard (84 Winter Storm and 17 Heavy Snow reports).
   Descriptive, never tested. 570 tests.
 
+- 2026-09-24: **Six places the reports printed a wrong or unstable number,
+  fixed.** (1) trend's per-station Mann-Kendall statistics moved between
+  identical runs, because DuckDB sums a year in parallel and tenths are not
+  exact in floating point; sums are now rounded to 0.01 before any comparison,
+  three multi-threaded runs agree, and Van Buren's regional titles and p are
+  unchanged. (2) sweep quoted the rank-1 floor as "the smallest q this family
+  could reach", m times too large; it now publishes both figures, as ocean
+  does. The one sweep census in the ledger (Van Buren) had printed 0.011 where
+  the best case is 1.4e-5, but its verdict, "reachable", was right, so no false
+  "nothing could have been significant" ever went out. (3) The report called
+  every q Benjamini-Hochberg; it now names each detector's own procedure, BY
+  for sweep, ocean, stated and tracks. (4) scan titles quoted the share of
+  units inside against outside as a relative risk -- "10.923x the local
+  reporting rate" for 18 reports against 5.27 expected -- while the report's
+  own legend called that column observed over expected. Relative risk is now
+  the scan statistic's own, observed over expected inside against the same
+  outside (about 3.5 there), and the share ratio is kept as `share_ratio`.
+  (5) Tied q-values fell to station-name order, so motifs' lowest-p row ranked
+  273rd; p now breaks the tie, in one shared ordering the summary no longer
+  copies. (6) ocean decided naming on a q rounded to four places, so 0.05004
+  would have been named; it now stores eight and prints four figures. All the
+  areas carrying those detectors were re-scanned. 577 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -404,20 +427,11 @@ q 0.05, all from scan; none survived review.*
    ending in the latest year, because most stations' snow records stop covering
    in 2010; a window allowed to end earlier would give them a trend over the
    years their stations do cover, labelled as ending there.
-3. **Fix what misleads the reader now:** scan titles quote a share ratio
-   about three times the tested effect; the report calls sweep's q
-   Benjamini-Hochberg; motifs rows sort by station name within tied q, so
-   the lowest-p row ranks 273rd and never shows; `_wind_stations` cannot see
-   the Oklahoma Mesonet; the break screen misses observation-time changes
-   that alter variability without moving the mean; ocean decides
-   `names_direction` on a q already rounded to four places, so a q of
-   0.05004 would be named (none sits in that band today; stated decides on
-   the unrounded q); trend's per-station Mann-Kendall statistics for
-   precipitation move between runs (a station's p 0.00138 in one run and
-   0.00136 in the next), because DuckDB sums a year's rain in parallel in no
-   fixed order and tenths of a mm are not exact in floating point, so two
-   equal years tie in one run and not the next. Round the sum to 0.1 mm in
-   trend._annual; it moves per-station numbers slightly, so it is its own change.
+3. **What still misleads the reader:** `_wind_stations` cannot see the
+   Oklahoma Mesonet, so a measured-wind excess there reads as weather; and the
+   break screen misses observation-time changes that alter variability without
+   moving the mean. (The rest of this item was fixed on 2026-09-24; see What's
+   done.)
 4. **motifs is nearly deaf.** Conservative (0.006 under the null) but it finds
    an 8-sigma 5-day spike 6 percent of the time, flat in the spike's size.
    Profile short windows at full resolution rather than after downsampling to
@@ -460,19 +474,12 @@ q 0.05, all from scan; none survived review.*
    **(d) Kansas and South Dakota are open now.** Their stated answers are
    recorded, so a full scan of either is exploration again, and none of it can
    change those rows.
-9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
-   overstates it by a factor of m.** Found by the 2026-09-12 review of a
-   different module; pre-existing and deliberately left out of that diff.
-   `fdr.best_case_floor_factor` now exists and is what a reachability claim
-   should use. Check whether sweep's census finding has ever printed the
-   "no finding could have been significant" sentence over a run that could in
-   fact have reached the bar, and fix the wording either way.
-10. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
+9. More sources: SPC reports with lat/lon, IEM Local Storm Reports and the
    VTEC warning archive for the near-real-time side.
-11. County polygons instead of centroid radii; Connecticut counties and Puerto
+10. County polygons instead of centroid radii; Connecticut counties and Puerto
    Rico in the gazetteer. (Retired NWS zones are handled: the CZ_NAME fallback
    was built in the 2026-09-05 audit fixes and unmapped rows are now counted.)
-12. A second area, to see what the pipeline does somewhere it was not tuned.
+11. A second area, to see what the pipeline does somewhere it was not tuned.
 
 ## What's blocked
 Nothing.

@@ -1520,6 +1520,22 @@ def _county_meta(con: duckdb.DuckDBPyConnection, fips: list[str]) -> dict[str, A
     }
 
 
+def _relative_risk(observed: float, expected: float, total: float) -> float | None:
+    """Relative risk as a scan statistic defines it: observed over expected
+    inside the window, against observed over expected outside it, on the
+    stratum's own baseline -- the quantity the likelihood ratio tests.
+
+    Not the share of units inside against the share outside, which is what the
+    titles quoted until 2026-09-24. That ignores the baseline the expectation is
+    built on and ran about three times larger on the first real scan: 18
+    measured-wind reports where 5.27 were expected is a relative risk of about
+    3.5, and the share ratio said 10.9."""
+    out_expected = total - expected
+    if expected <= 0 or out_expected <= 0:
+        return None
+    return (observed / expected) / ((total - observed) / out_expected)
+
+
 def _cluster_evidence(
     cl: _Cluster,
     win: _Windows,
@@ -1551,7 +1567,10 @@ def _cluster_evidence(
         "observed": int(cl.observed),
         "expected": _num(cl.expected, 2),
         "baseline_units": int(cl.baseline),
-        "relative_risk": _num((rate_in / rate_out) if rate_out > 0 else None, 3),
+        "relative_risk": _num(_relative_risk(cl.observed, cl.expected, total_cases), 3),
+        # The raw shares, kept because a reader may want them, under a name
+        # that says what they are.
+        "share_ratio": _num((rate_in / rate_out) if rate_out > 0 else None, 3),
         "rate_inside": _num(rate_in, 4),
         "rate_outside": _num(rate_out, 4),
         "log_likelihood_ratio": _num(cl.llr, 2),
@@ -1614,8 +1633,9 @@ def _detail(
         f"({ev['centre_lat']}, {ev['centre_lon']}), "
         f"{ev['years'][0]}-{ev['years'][1]}, holding {ev['baseline_units']:,} of the "
         f"{res.total_base:,} units; observed {ev['observed']} against {ev['expected']} "
-        f"expected, relative risk {ev['relative_risk']} ({ev['rate_inside']} of units inside "
-        f"against {ev['rate_outside']} outside), log likelihood ratio "
+        f"expected, relative risk {ev['relative_risk']} (observed over expected inside against "
+        f"the same outside; the raw share of units, {ev['rate_inside']} inside against "
+        f"{ev['rate_outside']} outside, ignores that baseline), log likelihood ratio "
         f"{ev['log_likelihood_ratio']}, p {ev['p_value']} from {n_sim} relabellings blocked "
         f"on {res.n_blocks:,} storm episodes, {res.n_free_blocks:,} of which the null can "
         f"move (seed {seed}).",

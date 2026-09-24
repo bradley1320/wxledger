@@ -2648,3 +2648,31 @@ def test_no_detector_method_carries_an_unfilled_placeholder():
         assert not hits, f"{name}.METHOD still carries {hits}"
         checked += 1
     assert checked >= 4  # the four question-led detectors at the least
+
+
+def test_the_q_line_names_the_correction_each_detector_used():
+    """sweep, ocean, stated and tracks correct with Benjamini-Yekutieli, and the
+    document called every q Benjamini-Hochberg. The line is now read from each
+    detector's own FDR declaration, so it cannot drift from what the code did."""
+    rows = [
+        _row("trend", AREA.label, "t", p_value=0.01, q_value=0.02, n_tests=6),
+        _row("sweep", AREA.label, "s", p_value=0.01, q_value=0.3, n_tests=765),
+    ]
+    md = render_markdown(rows, label=AREA.label, methods={"trend": "", "sweep": ""})
+    q_line = next(line for line in md.splitlines() if line.startswith("- **q.**"))
+    assert "Benjamini-Hochberg for trend" in q_line
+    assert "Benjamini-Yekutieli for sweep" in q_line
+    assert "Benjamini-Hochberg false-discovery rate" not in q_line
+
+
+def test_a_tied_q_is_broken_by_p_not_by_station_name():
+    """Under BY whole runs of rows share one q, and the tie used to fall to the
+    station name: motifs' lowest-p row ranked 273rd and never reached the
+    summary. Twenty-five rows at one q, the smallest p on the last station."""
+    rows = [
+        _row("motifs", f"USC{k:08d}", f"row {k}", p_value=0.5 - k * 0.01, q_value=0.8, n_tests=25)
+        for k in range(25)
+    ]
+    rows[-1]["title"] = "NEEDLE"
+    md = render_markdown(rows, label=AREA.label, methods={"motifs": ""})
+    assert "NEEDLE" in _section(md, "Summary")

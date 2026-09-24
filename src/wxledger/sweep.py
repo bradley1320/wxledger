@@ -1615,30 +1615,44 @@ def _summary(
             "otherwise valid, in enumeration order, so this run did NOT look at everything: "
             f"{', '.join(dropped[:6])}{' ...' if len(dropped) > 6 else ''}."
         )
-    # floor_factor is m for BH and m * c(m) for BY, so the reachability claim
-    # below is made with the same procedure the q-values were.
-    reach = None if p_floor is None else p_floor * fdr.floor_factor(tested, FDR)
+    # Two reachability figures, with the procedure the q-values were made with.
+    # BH and BY minimise m * p_(j) / j over ranks, and the minimum is at j = m,
+    # every series at the floor together: best_case_floor_factor, c(m) under BY.
+    # That is the smallest q the family could reach, and the only honest basis
+    # for "no finding could have been significant". floor_factor is the rank-1
+    # case, a lone series among m, which is m times larger: whether a single
+    # genuine series could have been named. This used floor_factor for the
+    # first claim, overstating it by a factor of m (found 2026-09-12; ocean
+    # shipped the fix, this is the same fix).
+    reach = None if p_floor is None else p_floor * fdr.best_case_floor_factor(tested, FDR)
+    lone = None if p_floor is None else p_floor * fdr.floor_factor(tested, FDR)
     if reach is not None:
         # The gate that has to be checked out loud. A permutation p cannot go
-        # below 1/(draws + 1), and the FDR step multiplies the top-ranked p by
-        # the family size (times c(m) under BY), so a coarse null plus a wide
-        # sweep can make q <= 0.05
-        # arithmetically impossible -- which is how the one real seasonality
-        # finding stayed invisible for weeks. The floor that can bind is the
-        # FINEST one in the run: a series left on a coarse null was left there
-        # because it already had twenty exceedances, so its own floor is
-        # nowhere near its p.
+        # below 1/(draws + 1), so a coarse null plus a wide sweep can make
+        # q <= 0.05 arithmetically impossible -- which is how the one real
+        # seasonality finding stayed invisible for weeks. The floor that can
+        # bind is the FINEST one in the run: a series left on a coarse null was
+        # left there because it already had twenty exceedances, so its own
+        # floor is nowhere near its p.
         detail += (
             f" The finest permutation null here has a p floor of {_pv(p_floor)}, so the "
-            f"smallest q this family of {tested} could reach is {_pv(reach)}"
+            f"smallest q this family of {tested} could reach, every series at that floor "
+            f"together, is {_pv(reach)}, and a single series standing alone among them "
+            f"could reach no lower than {_pv(lone)}"
         )
-        detail += (
-            "; the significance bar is reachable."
-            if reach <= TITLE_Q
-            else f", ABOVE the {TITLE_Q} bar: no finding in this run could have been "
-            "significant whatever the data said, and every q here should be read as that "
-            "arithmetic, not as evidence."
-        )
+        if reach > TITLE_Q:
+            detail += (
+                f", both ABOVE the {TITLE_Q} bar: no finding in this run could have been "
+                "significant whatever the data said, and every q here should be read as that "
+                "arithmetic, not as evidence."
+            )
+        elif lone > TITLE_Q:
+            detail += (
+                "; the bar is reachable, but only by several series clearing it together: "
+                "one genuine series standing alone could not have been named however strong."
+            )
+        else:
+            detail += "; the significance bar is reachable, even by one series alone."
     if meff.get("m_eff_li_ji"):
         detail += (
             f" The {meff['n_in_matrix']} series complete on {meff['common_window'][0]}-"
@@ -1673,6 +1687,7 @@ def _summary(
             "tested": tested,
             "best_p_floor": _pv(p_floor),
             "smallest_reachable_q": _pv(reach),
+            "lone_reachable_q": _pv(lone),
             "effective_tests": meff,
             "top_by_interest": top,
             # element -> window -> series tested, so the report can print how

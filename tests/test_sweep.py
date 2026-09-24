@@ -33,7 +33,7 @@ import polars as pl
 import pytest
 
 from wxledger import homogeneity, store, sweep, trend
-from wxledger.fdr import adjust, floor_factor
+from wxledger.fdr import adjust, best_case_floor_factor, floor_factor
 
 SLOW = os.environ.get("WXLEDGER_SLOW") == "1"
 slow = pytest.mark.skipif(not SLOW, reason="set WXLEDGER_SLOW=1 to run the measurement harness")
@@ -565,10 +565,52 @@ def test_the_significance_bar_is_arithmetically_reachable(found):
     tested = [f for f in found if f.p_value is not None]
     best = min(f.evidence["p_floor"] for f in tested)
     assert ev["best_p_floor"] == pytest.approx(best)
-    want = best * floor_factor(len(tested), sweep.FDR)
+    # The smallest reachable q is the rank-m case, every series at the floor
+    # together; the rank-1 case, one series alone, is m times larger and is
+    # published beside it rather than in its place.
+    want = best * best_case_floor_factor(len(tested), sweep.FDR)
+    lone = best * floor_factor(len(tested), sweep.FDR)
     assert ev["smallest_reachable_q"] == pytest.approx(float(f"{want:.3g}"))
+    assert ev["lone_reachable_q"] == pytest.approx(float(f"{lone:.3g}"))
     assert ev["smallest_reachable_q"] <= sweep.TITLE_Q
     assert "the significance bar is reachable" in found[0].detail
+
+
+@pytest.mark.parametrize(
+    ("p_floor", "says"),
+    [
+        (0.02, "both ABOVE the 0.05 bar: no finding in this run could have been significant"),
+        (0.001, "the bar is reachable, but only by several series clearing it together"),
+        (1e-5, "the significance bar is reachable, even by one series alone"),
+    ],
+)
+def test_reachability_says_which_of_its_two_figures_fails(p_floor, says):
+    """Under BY at m = 100, c(m) is about 5.19: a floor of 0.02 puts even the
+    best case (0.10) over the bar, 0.001 puts the best case (0.0052) under it and
+    a lone series (0.52) over it, and 1e-5 puts both under. Using the lone
+    figure as "the smallest reachable q" -- what this printed until 2026-09-24 --
+    would have called the middle case unreachable."""
+    f = sweep._summary(
+        "A",
+        elements=[("TMAX", "degC")],
+        enumerated=100,
+        collapsed=0,
+        skipped={"expected_events": 0, "short_window": 0, "too_few_stations": 0},
+        dropped=[],
+        tested=100,
+        meff={},
+        top=[],
+        census={},
+        untestable={},
+        untestable_by_element={},
+        min_years=30,
+        max_series=None,
+        span=(1950, 2020),
+        p_floor=p_floor,
+    )
+    assert says in f.detail, f.detail
+    want = p_floor * best_case_floor_factor(100, "by")
+    assert f.evidence["smallest_reachable_q"] == pytest.approx(float(f"{want:.3g}"))
 
 
 def test_summary_publishes_a_census(found):

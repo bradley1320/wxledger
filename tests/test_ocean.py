@@ -21,6 +21,7 @@ import polars as pl
 import pytest
 
 from wxledger import ersst, ocean, store
+from wxledger.findings import Finding
 
 SLOW = os.environ.get("WXLEDGER_SLOW") == "1"
 slow = pytest.mark.skipif(not SLOW, reason="set WXLEDGER_SLOW=1 to run the measurement harness")
@@ -863,7 +864,7 @@ def test_a_family_of_many_is_corrected_and_the_gate_can_bite(linked_store):
         assert f.evidence["q_within_run"] >= f.evidence["p_value"]
     # and the run's own q-values must match the procedure applied to its p's
     expect = _fdr.adjust([f.p_value for f in found], ocean.FDR)
-    assert [f.evidence["q_within_run"] for f in found] == [round(q, 4) for q in expect]
+    assert [f.evidence["q_within_run"] for f in found] == [round(q, 8) for q in expect]
 
 
 def test_a_silent_title_always_says_why(null_store):
@@ -887,7 +888,7 @@ def test_a_silent_title_always_says_why(null_store):
         assert "no link found" in f.title
         assert "does not survive the family" in f.detail, f.detail
         # the q itself must appear, not merely prose about it
-        assert str(f.evidence["q_within_run"]) in f.detail, f.detail
+        assert f"q = {f.evidence['q_within_run']:.4g}" in f.detail, f.detail
 
 
 def test_an_unreachable_family_never_names_a_direction(linked_store):
@@ -1186,3 +1187,33 @@ def test_power_probe():
             f"coupling {coupling}: median |r| {np.median(rs):.2f}, "
             f"found {found}/{n} = {found / n:.3f} [{lo:.3f}, {hi:.3f}]"
         )
+
+
+def test_a_q_just_over_the_bar_is_not_named():
+    """Rounded to four places before the comparison, 0.05004 published as 0.05
+    and named a direction. Stored to eight, it stays over the bar."""
+    ev = {
+        "series": "tmin_mean_SON",
+        "region": "gulf_of_mexico",
+        "first_year": 1960,
+        "last_year": 2025,
+        "n_years": 66,
+        "n_stations": 5,
+        "n_candidates": 8,
+        "lag_label": "SON same year",
+        "r": 0.5,
+        "p_value": 0.001,
+        "n_surrogates": 8000,
+        "local_slope_sd_per_decade": 0.2,
+        "index_slope_c_per_decade": 0.14,
+        "reachable": True,
+        "lone_reachable": True,
+        "q_lone_reachable": 0.01,
+        "p_floor": 0.000002,
+        "q_reachable": 0.00001,
+    }
+    f = Finding(detector="ocean", area="A", subject="A", title="", evidence=ev)
+    ocean._apply_within_run_q(f, 0.05004, 84)
+    assert not ev["names_direction"]
+    assert "no link found" in f.title
+    assert "q = 0.05004, above" in f.detail

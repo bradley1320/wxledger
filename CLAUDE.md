@@ -105,8 +105,8 @@ numbers and the story belong in STATE.md and the commit that found them.
   collects double. Count distinct tracks, not rows.
 - **The scan's all-reports baseline is not neutral for tornadoes.** Reports
   follow people, so a tornado excess lands in open country and a deficit on a
-  town. Its titles quote a share ratio about three times the tested effect;
-  read observed over expected.
+  town. A share of units inside against outside is not a relative risk: it ran
+  three times the tested effect until 2026-09-24, and lives on as share_ratio.
 - **Benjamini-Hochberg needs positive dependence; two-tailed families lack it.**
   A detector whose family mixes tails declares `FDR = "by"`, and a within-run
   title gate calls `fdr.adjust` with that same constant. Under a global null
@@ -115,9 +115,9 @@ numbers and the story belong in STATE.md and the commit that found them.
 - **Two reachability figures, not one.** Rank-m (`fdr.best_case_floor_factor`,
   c(m) times the floor) says whether ANY finding could be named and gates
   titles; rank-1 (`floor_factor`, m times larger) says whether a LONE real link
-  could be. Never quote floor_factor as "the smallest reachable q" -- sweep.py
-  still does (STATE item 9). A null that discards and redraws, never tops up,
-  makes a lone link nameable.
+  could be. Never quote floor_factor as "the smallest reachable q"; sweep and
+  ocean publish both. A null that discards and redraws, never tops up, makes a
+  lone link nameable.
 - **A calibrated detector can be calibrated because it is deaf.** Measure power
   beside every null, and never let a builder self-certify either: motifs
   shipped both problems when its skeptic never ran.

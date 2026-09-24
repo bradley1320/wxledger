@@ -382,10 +382,16 @@ def _annual(
     params: dict[str, Any] = {"sid": station_id, "el": element}
     for k, name in enumerate(names):
         s = SERIES[name]
+        # Rounded to 0.01 before anything compares them. DuckDB sums a year in
+        # parallel in no fixed order, and tenths of a mm or a degree are not
+        # exact in floating point, so two years with the same true total tied
+        # in one run and not the next -- and Mann-Kendall, which ranks, moved a
+        # station's p in the third figure between identical runs. The data are
+        # tenths, so the rounding removes only that noise.
         if s["stat"] == "sum":
-            expr = "sum(value)"
+            expr = "round(sum(value), 2)"
         elif s["stat"] == "mean":
-            expr = "avg(value)"
+            expr = "round(sum(value), 2) / count(*)"
         else:
             params[f"t{k}"] = float(s["threshold"])
             expr = f"count(*) FILTER (WHERE value {s['op']} $t{k})"

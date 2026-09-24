@@ -596,3 +596,17 @@ def test_evidence_numbers_are_finite_and_rounded():
     assert scan._num(float("inf")) is None
     assert scan._num(-0.0001, 3) == 0.0 and not math.copysign(1, scan._num(-0.0001, 3)) < 0
     assert scan._pv(1e-7) == 1e-07
+
+
+def test_relative_risk_is_observed_over_expected_inside_against_outside():
+    """The titles quoted the share of units inside against the share outside,
+    which ignores the baseline the expectation is built on: 18 measured-wind
+    reports where 5.27 were expected printed as '10.923x the local reporting
+    rate'. The scan statistic's own relative risk is about 3.5."""
+    from wxledger import scan
+
+    rr = scan._relative_risk(18, 5.27, 500)
+    assert rr == pytest.approx((18 / 5.27) / (482 / 494.73))
+    assert 3.4 < rr < 3.6
+    assert scan._relative_risk(0, 4.88, 100) == 0.0
+    assert scan._relative_risk(3, 0.0, 10) is None
