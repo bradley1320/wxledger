@@ -136,6 +136,10 @@ def test_a_true_stated_link_is_confirmed_and_split_by_day_and_night(nights_store
     # beside a temperature question, the day-night description, in degrees
     dn = ev["day_night"]
     assert dn["built"] and dn["range"]["r"] < -0.5, dn
+    # the lag was stated, not searched for, and the text must not say otherwise
+    assert "the lag is the one stated beforehand" in f.detail
+    assert "search chose" not in f.detail
+    assert ("before about 1950" in f.detail) == (ev["first_year"] < 1950)
     json.dumps(ev, allow_nan=False)
 
 

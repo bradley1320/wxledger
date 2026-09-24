@@ -345,6 +345,37 @@ def test_detail_gives_every_reason_a_title_stayed_silent():
     assert "standing alone could not" in text
 
 
+def test_a_window_opening_before_1950_says_the_ocean_there_is_filled():
+    """ERSST before about 1950 is interpolation over sparse ship reports, and a
+    finding whose window opens there has to say so, or its early decades read
+    as measured. Kansas's first stated question opened in 1923."""
+    ev = {
+        "series": "tmax_mean_SON",
+        "region": "north_atlantic",
+        "first_year": 1923,
+        "last_year": 2025,
+        "n_years": 103,
+        "n_stations": 39,
+        "n_candidates": 8,
+        "lag_label": "MAM same year",
+        "r": 0.45,
+        "p_value": 0.00002,
+        "n_surrogates": 512000,
+        "local_slope_sd_per_decade": -0.03,
+        "index_slope_c_per_decade": 0.07,
+        "reachable": True,
+        "names_direction": True,
+        "n_within_run": 126,
+        "q_within_run": 0.01,
+        "lone_reachable": True,
+        "q_lone_reachable": 0.01,
+        "p_floor": 0.000002,
+        "q_reachable": 0.00001,
+    }
+    assert "opens in 1923, before about 1950" in ocean._detail(ev)
+    assert "before about 1950" not in ocean._detail({**ev, "first_year": 1950})
+
+
 def test_a_title_keeps_its_capitals():
     """str.capitalize() lowercases every letter after the first, which is how
     a published title came to read 'Summer (jja) ... gulf of mexico'."""

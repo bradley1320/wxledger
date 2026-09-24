@@ -140,6 +140,9 @@ REGION_NAME = {
 }
 TITLE_Q = 0.05
 SST_FIRST_YEAR = 1880  # before this ERSST is interpolation; see ersst.py
+# Before about this year ERSST is filled by interpolation over sparse ship
+# reports, so a finding whose window opens earlier says so (_early_sst_text).
+ERSST_SPARSE_BEFORE = 1950
 
 METHOD = """\
 **What this asks.** For every series the area's stations can support, against
@@ -1012,6 +1015,9 @@ def _detail(ev: dict[str, Any]) -> str:
         "two facts would correlate whether or not anything connects them, which is why "
         "they are not the test.",
     ]
+    early = _early_sst_text(ev["first_year"])
+    if early:
+        lines.append(early)
     if not ev["reachable"]:
         lines.append(
             f"- The finest p floor here is {ev['p_floor']} and this family has "
@@ -1047,8 +1053,29 @@ def _detail(ev: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _day_night_text(ev: dict[str, Any], dn: dict[str, Any], region: str) -> str:
-    """The day-night check as the reader meets it, one bullet in the detail."""
+def _early_sst_text(first_year: int) -> str | None:
+    """The caveat any finding whose window opens where ERSST is filled rather
+    than measured has to carry, or None when the window opens later."""
+    if first_year >= ERSST_SPARSE_BEFORE:
+        return None
+    return (
+        f"- The window opens in {first_year}, before about {ERSST_SPARSE_BEFORE}, when ERSST "
+        "is interpolation over sparse ship reports: the ocean side's year-to-year departures "
+        "in those decades are filled rather than measured, and the least trustworthy part of "
+        "this test."
+    )
+
+
+def _day_night_text(
+    ev: dict[str, Any],
+    dn: dict[str, Any],
+    region: str,
+    *,
+    lag_origin: str = "the one the search chose for this finding",
+) -> str:
+    """The day-night check as the reader meets it, one bullet in the detail.
+    lag_origin says where the lag came from, which differs between a searched
+    link and a stated one."""
     _base, suffix = _series_parts(ev["series"])
     if not dn["built"]:
         return (
@@ -1071,8 +1098,8 @@ def _day_night_text(ev: dict[str, Any], dn: dict[str, Any], region: str) -> str:
         f"{moves('day-night range', dn['range'])}. Moisture holding nights warm lifts lows "
         "more than highs and narrows the range; one warm air mass lifts both and leaves the "
         "range where it was; drier, sunnier weather widens it. Description, not a test: "
-        "none of the three is in the family, the lag is the one the search chose for this "
-        "finding, and each p is uncorrected."
+        f"none of the three is in the family, the lag is {lag_origin}, and each p is "
+        "uncorrected."
     )
 
 

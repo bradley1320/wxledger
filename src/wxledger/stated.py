@@ -282,8 +282,15 @@ def _detail(ev: dict[str, Any]) -> str:
         f"{ev['index_slope_c_per_decade']:+.3f} C per decade; two warming series co-trend "
         "whether or not anything connects them, which is why that is not the test."
     )
+    early = ocean._early_sst_text(ev["first_year"])
+    if early:
+        lines.append(early)
     if ev.get("day_night") is not None:
-        lines.append(ocean._day_night_text(ev, ev["day_night"], region))
+        lines.append(
+            ocean._day_night_text(
+                ev, ev["day_night"], region, lag_origin="the one stated beforehand"
+            )
+        )
     lines += [
         "",
         "A confirmed question held where nothing about this area's data chose it. It "
