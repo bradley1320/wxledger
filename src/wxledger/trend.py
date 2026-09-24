@@ -105,6 +105,11 @@ SERIES: dict[str, dict[str, Any]] = {
 
 _UNIT_WORD = {"mm": "mm", "degC": "C", "days": "days"}
 _UNIT_DECIMALS = {"mm": 1, "degC": 2, "days": 1}
+# Elements whose series publish a RATIO composite (each station against its own
+# normal) rather than a standardized one: amounts and counts of wet or snowy
+# days, zero-bounded and skewed, where "20 percent more" is the natural unit.
+# SNOW and SNWD are snow.py's; no series in SERIES uses them.
+RATIO_ELEMENTS = ("PRCP", "SNOW", "SNWD")
 
 METHOD = """\
 **Annual series.** For each station and calendar year the detector forms annual
@@ -902,14 +907,13 @@ def _incoherence(ev: dict[str, Any]) -> tuple[str, str]:
 def _title(ev: dict[str, Any]) -> str:
     """The one line. Everything it needs is already in the evidence, so it can
     be rebuilt once the within-run q-value is known without redoing the work."""
-    spec = SERIES[ev["series"]]
-    label = spec["label"][0].upper() + spec["label"][1:]
+    label = ev["label"][0].upper() + ev["label"][1:]
     # n_stations is every qualifying station in the area, which is also what
     # `agree` counts. The composite is built on a balanced subset of them, and
     # that smaller number belongs in the evidence, not in a sentence where it
     # would read as the denominator of `agree`.
     tail = f"across {ev['n_stations']} stations, {ev['agree']} agree"
-    unit_word = _UNIT_WORD[spec["unit"]]
+    unit_word = _UNIT_WORD[ev["unit"]]
     effect = ev["slope_per_decade"] or 0.0
     rate = f"composite {effect:+.1f} {unit_word} per decade"
     if not ev["coherent"]:
@@ -922,7 +926,7 @@ def _title(ev: dict[str, Any]) -> str:
         # null 39 percent of trend titles named a direction on coherence alone.
         return f"{label}: not distinguishable from no trend, {rate} {tail}"
     pct = ev["pct_change"]
-    if spec["kind"] == "prcp" and pct is not None:
+    if ev["kind"] == "prcp" and pct is not None:
         how = f"{pct['split_year']} onward vs before"
         v = pct["pct"]
         if abs(v) < 0.5:
@@ -938,9 +942,8 @@ def _title(ev: dict[str, Any]) -> str:
 def _detail(ev: dict[str, Any]) -> str:
     """The paragraph under the title, rebuilt from the evidence for the same
     reason `_title` is: the within-run q arrives after the arithmetic."""
-    spec = SERIES[ev["series"]]
-    nd = _UNIT_DECIMALS[spec["unit"]]
-    unit_word = _UNIT_WORD[spec["unit"]]
+    nd = _UNIT_DECIMALS[ev["unit"]]
+    unit_word = _UNIT_WORD[ev["unit"]]
     per_year = ev["stations_per_year"]
     years = sorted(per_year)
     counts = [per_year[y] for y in years]
@@ -1000,8 +1003,14 @@ def _regional_finding(
     excluded: list[dict[str, Any]],
     *,
     min_years: int,
+    spec: dict[str, Any] | None = None,
+    detector: str = DETECTOR,
 ) -> Finding | None:
-    spec = SERIES[name]
+    """One tested area finding for one series. `spec` and `detector` let
+    another detector reuse this machinery for series that are not in SERIES
+    (snow.py) without joining trend's family: everything the title and detail
+    need is carried in the evidence, not looked up."""
+    spec = SERIES[name] if spec is None else spec
     nd = _UNIT_DECIMALS[spec["unit"]]
     # A station whose series never varies (no 100 F day in 40 years) has no
     # standardized anomaly; it says nothing about change and is left out.
@@ -1038,7 +1047,7 @@ def _regional_finding(
     composite_mk_p = _mk_p(cy, cz)
     z_slope = _slope_per_decade(cy, cz)
     pct = None
-    if spec["element"] == "PRCP":
+    if spec["element"] in RATIO_ELEMENTS:
         r_members = [(m["years"], m["values"] / m["stats"]["mean"]) for m in members]
         ry, rv, _ = _composite(r_members, min_stations=MIN_STATIONS)
         scale = float(np.median([m["stats"]["mean"] for m in members]))
@@ -1121,6 +1130,7 @@ def _regional_finding(
         "series": name,
         "label": spec["label"],
         "unit": spec["unit"],
+        "kind": spec["kind"],
         "n_stations": len(all_members),
         "n_composite_stations": len(members),
         "composite_window": [int(window[0]), int(window[1])],
@@ -1193,7 +1203,7 @@ def _regional_finding(
             int(y): _num(v, 3) for y, v in zip(cy.tolist(), cz.tolist(), strict=True)
         }
     f = Finding(
-        detector=DETECTOR,
+        detector=detector,
         area=area,
         subject=area,
         title="",
