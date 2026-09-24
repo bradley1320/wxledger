@@ -74,8 +74,9 @@ import argparse
 import sys
 
 PROG = "wxledger"
-# Run order, and the order `--detectors all` expands to. The four question-led
-# detectors first, then the engines that generate their own questions; an engine
+# Run order, and the order `--detectors all` expands to. The question-led
+# detectors first (snow is trend's machinery on snow series), then the engines
+# that generate their own questions; an engine
 # that dies mid-development therefore costs the reader nothing that already
 # worked. `tracks` is the fourth engine and runs by default like the others: it
 # is the one that asks which place gets more tornadoes than its region, counted
@@ -85,6 +86,7 @@ DETECTORS = (
     "anomaly",
     "seasonality",
     "trend",
+    "snow",
     "scan",
     "tracks",
     "motifs",
@@ -292,6 +294,7 @@ _MIN_YEARS_KWARG = {
     "records": "min_years_per_date",
     "anomaly": "min_years",
     "trend": "min_years",
+    "snow": "min_years",
     "motifs": "min_years",
     "sweep": "min_years",
     "ocean": "min_years",

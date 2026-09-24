@@ -59,6 +59,11 @@ numbers and the story belong in STATE.md and the commit that found them.
   r 0.998 but runs about 0.08 C high (NOAA masks sea ice and regrids to 5
   degrees), and NOAA's aravg is on 1971-2000. Trend and structure agree; the
   level does not.
+- **A presumed-zero snow day is a zero; a blank one is not.** MFLAG P marks
+  days that really were snow-free; a day with no snow row is 25-45 times
+  likelier than a reported zero to have been snowy, and blanks grew from 7
+  percent to a third of winter days after 2010. Count P as zero, never guess a
+  blank, and check a snow trend with no missing day allowed (snow.py).
 - **Completeness of a fetched year is measured in months.** NOAA publishes a
   month in the month after it, so a guard keyed on `year >= today.year` froze
   every year at eleven months. `SELECT DISTINCT year` cannot tell 1 from 12.
@@ -170,6 +175,8 @@ numbers and the story belong in STATE.md and the commit that found them.
   polars for frames. xclim drags pandas in through xarray, hence the extra.
 - **Location is a parameter.** No station id, county FIPS or place name is a
   module-level constant.
+- **Never add a series to `trend.SERIES` for another detector.** ocean builds
+  its family from it; snow.py passes its own spec to `trend._regional_finding`.
 - **Key findings on the resolved area label.** `--county 05033` and
   `--county "Crawford, AR"` both resolve to 'Crawford County, AR'; keying on
   the raw flag text collided on finding_id.

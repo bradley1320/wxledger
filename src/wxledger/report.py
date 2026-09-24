@@ -71,6 +71,7 @@ DETECTOR_ORDER = (
     "anomaly",
     "seasonality",
     "trend",
+    "snow",
     "scan",
     "tracks",
     "motifs",
@@ -3459,6 +3460,10 @@ RENDERERS = {
     "anomaly": _render_anomaly,
     "seasonality": _render_seasonality,
     "trend": _render_trend,
+    # snow's findings are trend's regional shape (snow.py builds them with
+    # trend._regional_finding); a "no composite" row falls to the regional
+    # table's blanks and its detail says why.
+    "snow": _render_trend,
     "scan": _render_scan,
     "tracks": _render_tracks,
     "motifs": _render_motifs,

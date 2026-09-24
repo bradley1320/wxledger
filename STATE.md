@@ -283,6 +283,30 @@ believes it.*
   but it leans the way moisture would rather than one air mass: a hint that
   the northern end of the pattern works differently.
 
+- 2026-09-24: **Snow is visible: a `snow` detector, and why most snow records
+  lie.** SNOW and SNWD were loaded all along (32 and 28 million rows) and no
+  detector read them. `snow` builds, per station and snow year (July to June,
+  named for the June): total snowfall, days with an inch of new snow, and days
+  with an inch on the ground, and composites each exactly as trend does, through
+  trend's own `_regional_finding` under its own name and family (trend now takes
+  a spec and a detector name; with DuckDB on one thread it returns identical
+  findings on Van Buren and Oklahoma, 34 and 209). Two traps, both measured. A
+  quarter of snow rows are MFLAG P, "missing, presumed zero", 60-77 percent of
+  winter rows in 1980-2009: on P days cold precipitation fell no more often than
+  on reported zeros (0.09-0.12 percent against 0.15-0.27; reported snow days
+  27-29), so P is a zero. A day with NO snow row is not: 4.4-12.1 percent,
+  25-45 times a reported zero, and such blanks rose from 7 percent of winter
+  station-days before 1980 to a third since 2010. Blanks are missing, never
+  guessed, and because missing days lean snowy, every series is rebuilt with no
+  missing day allowed and a title names a direction only if that check agrees.
+  Results: **Kansas snowfall fell about 22 percent since 1990** (q 0.045, 213 of
+  267 stations, all 70 start years, both halves), and 1-inch snow days 0.3 per
+  decade; with no missing day allowed it is -17 percent on 4 composite stations,
+  138 of 193 falling -- smaller, the same way. Oklahoma, Arkansas and both
+  Dakotas show no trend they can name (the Dakotas lean up). Van Buren and
+  Washington cannot build a composite and say so: in Van Buren most stations'
+  snow records stop covering in 2010, when the P fill ended. 567 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -340,9 +364,10 @@ q 0.05, all from scan; none survived review.*
 - **What the user asked for, and why the engines could not answer it.** Repeat
   tornado strikes need whole tracks counted against land area with a population
   control; scan by design only asks which of two places one storm treated
-  differently. Snow storms are invisible: every winter Storm Events row here is a
-  zone row with no location (239 Winter Storm rows, all skipped), no winter (DJF)
-  snow series was tested, and motifs misses multi-day events. Lightning cannot be
+  differently. Snow storms were invisible: every winter Storm Events row here is
+  a zone row with no location (239 Winter Storm rows, all skipped), no winter
+  (DJF) snow series was tested, and motifs misses multi-day events -- snow trends
+  now have their own detector (2026-09-24); storms are next. Lightning cannot be
   answered from this data: 39 reports in 30 years, logged only on damage.
 - **Lead, not finding** (a reviewer's own track count, no engine): Van Buren is
   in the top 3 percent of the area for distinct F1+ tornadoes within six miles,
@@ -358,8 +383,12 @@ q 0.05, all from scan; none survived review.*
    (F2+ 0.63/yr to 1987 against 0.26/yr since) is partly rating practice, since
    pre-1975 F-scale ratings were assigned retrospectively and ran high. That
    caveat is not in the detector's own output yet.
-2. **Make snow visible.** Add SNOW and SNWD to records and anomaly; test DJF
-   snow in sweep (it was never tested); handle presumed-zero coop days.
+2. **Snow: the storms themselves.** Trends are done (see What's done). Still
+   invisible: the biggest snowstorms at a place -- multi-day station totals
+   across the area, ranked, cross-referenced with Storm Events' winter-storm
+   zone rows -- which is what was first asked. And places like Van Buren, where
+   no composite reaches the present, could still get a trend over the years
+   their stations do cover, if a window may end before the latest year.
 3. **Fix what misleads the reader now:** scan titles quote a share ratio
    about three times the tested effect; the report calls sweep's q
    Benjamini-Hochberg; motifs rows sort by station name within tied q, so
@@ -368,7 +397,12 @@ q 0.05, all from scan; none survived review.*
    that alter variability without moving the mean; ocean decides
    `names_direction` on a q already rounded to four places, so a q of
    0.05004 would be named (none sits in that band today; stated decides on
-   the unrounded q).
+   the unrounded q); trend's per-station Mann-Kendall statistics for
+   precipitation move between runs (a station's p 0.00138 in one run and
+   0.00136 in the next), because DuckDB sums a year's rain in parallel in no
+   fixed order and tenths of a mm are not exact in floating point, so two
+   equal years tie in one run and not the next. Round the sum to 0.1 mm in
+   trend._annual; it moves per-station numbers slightly, so it is its own change.
 4. **motifs is nearly deaf.** Conservative (0.006 under the null) but it finds
    an 8-sigma 5-day spike 6 percent of the time, flat in the spike's size.
    Profile short windows at full resolution rather than after downsampling to
