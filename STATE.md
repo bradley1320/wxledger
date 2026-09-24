@@ -466,6 +466,7 @@ q 0.05, all from scan; none survived review.*
    southern-plains autumns, SON precipitation should fall with it wherever
    the highs rise -- a stated question for the next new area. Detrending damps
    a 60-70 year swing, so any AMO-shaped link here is a floor, not an estimate.
+   Stated for Nebraska on 2026-09-24, not yet run; see Decisions.
    **(c) Does the mechanism change northward?** Oklahoma and Kansas warm days
    and nights together; South Dakota's short paired panel leans toward nights
    alone (range r -0.20, p 0.21, 1986-2025). A longer paired panel there, or
@@ -487,6 +488,39 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-24: **Stated before Nebraska was fetched: does autumn rain fall when
+  the North Atlantic's spring is warm?** Nebraska has no station data in the
+  store and no finding of any kind, so nothing below was chosen by looking at
+  it. The question tests the mechanism behind a confirmed link: Oklahoma's
+  autumn highs rise with North Atlantic spring SST (named) and Kansas confirmed
+  it as a stated question, with highs moving about three times as far as lows,
+  which reads like drier, sunnier autumns. If that is the mechanism, autumn rain
+  should fall with the same basin at the same lag. Nebraska sits beside Kansas in
+  the central plains, where warm Atlantic phases go with drought, and has 121
+  rain stations spanning 1960-2020. Run exactly this, and nothing else on
+  Nebraska until the answer is recorded: `wxledger fetch --state NE`, then
+  `wxledger scan --state NE --detectors stated --ask
+  prcp_total_SON:north_atlantic:MAM:-` (default --min-years 30, stated as of
+  277672b).
+  **Q.** Nebraska autumn (SON) precipitation FALLS with North Atlantic MAM SST,
+  same year.
+  **Rule.** Ocean's composite and null at that one lag, one-sided in the stated
+  direction; a family of one, so confirmed when one-sided p <= 0.05 with r
+  negative. Expected r, stated for the record and not tested: about -0.2 to -0.3
+  (Oklahoma's autumn rain reached r -0.33 at a lag its search chose, so likely
+  inflated), where one stated question's measured power is about 0.5 to 0.8: a
+  miss reads "not demonstrated", never "absent". There is no day-night split for
+  a precipitation question.
+  **What each outcome means.** Confirmed: warm Atlantic springs precede drier
+  autumns in the central plains, and the highs link is at least partly a dry,
+  sunny-autumn pattern rather than warm air alone. Not confirmed: the highs link
+  stands, but whether it works through rain stays open.
+  **Rejected.** The autumn lag Oklahoma's rain search chose (SON same year): it
+  was picked from eight, and it is not the lag of the link being explained.
+  Asking the highs link again as a second question: it is already confirmed in
+  Kansas, and a family of two would cut this question's power from about 0.83
+  to 0.70 at r 0.33. Kansas or Oklahoma themselves: their data are already
+  fetched, so a question put to them now would not be stated beforehand.
 - 2026-09-24: **Stated before South Dakota was fetched: one question, one rule.**
   South Dakota has no station data in the store and no finding of any kind, so
   nothing below was chosen by looking at it. The question is where the autumn
