@@ -346,6 +346,17 @@ believes it.*
   would have been named; it now stores eight and prints four figures. All the
   areas carrying those detectors were re-scanned. 577 tests.
 
+- 2026-09-24: **Nebraska confirms the rain question, narrowly.** Stated and
+  pushed in 4052984 at 18:27 CDT before `fetch --state NE` ran (290 stations,
+  no errors); then the registered command exactly, and nothing else. Autumn
+  (SON) precipitation with North Atlantic MAM SST, same year: r -0.21 on 72
+  stations, 1946-2025, one-sided p 0.034 (2,000 draws, so +/- about 0.004) --
+  confirmed, at the weak end of the -0.2 to -0.3 stated for the record. Warm
+  Atlantic springs do precede drier autumns in the central plains, but the rain
+  link explains about 4 percent of the variance where the highs link explained
+  about a fifth (Kansas r +0.45): the pattern warms autumn afternoons far more
+  than it dries them. The window opens in 1946, and the finding says so.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -466,7 +477,8 @@ q 0.05, all from scan; none survived review.*
    southern-plains autumns, SON precipitation should fall with it wherever
    the highs rise -- a stated question for the next new area. Detrending damps
    a 60-70 year swing, so any AMO-shaped link here is a floor, not an estimate.
-   Stated for Nebraska on 2026-09-24, not yet run; see Decisions.
+   Stated for Nebraska on 2026-09-24 and confirmed narrowly (r -0.21, p 0.034):
+   the pattern dries central-plains autumns a little and warms them a lot.
    **(c) Does the mechanism change northward?** Oklahoma and Kansas warm days
    and nights together; South Dakota's short paired panel leans toward nights
    alone (range r -0.20, p 0.21, 1986-2025). A longer paired panel there, or
