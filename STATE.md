@@ -350,24 +350,21 @@ q 0.05, all from scan; none survived review.*
    The null is vectorised and the day-night check is in the detector, so a new
    area costs a minute or two and says for itself whether a link is moisture.
    What remains:
-   **(a) How far the pattern reaches -- unresolved.** Washington says the link
-   is regional, not a hemispheric proxy. North Dakota came back inconclusive: a
-   similar-sized autumn-nights hint (r +0.455, p 0.001) that its family cannot
-   name -- q 0.29 at six boxes, 0.35 at seven -- at a different lag from the
-   southern areas. Another place will
-   not settle it; power will. Either a denser northern-plains panel (South
-   Dakota and Nebraska with North Dakota), or a confirmatory run in a NEW area
-   that asks only the one question stated beforehand -- autumn nights against
-   Gulf SON, same year -- which removes the multiplicity charge honestly.
-   Narrowing the question on an area already scanned would not.
+   **(a) How far the pattern reaches -- stated for Kansas, not yet run.**
+   Washington says the link is regional, not a hemispheric proxy. North Dakota
+   came back inconclusive: a similar-sized autumn-nights hint (r +0.455,
+   p 0.001) that its family cannot name -- q 0.29 at six boxes, 0.35 at seven
+   -- at a different lag from the southern areas. Another scanned place would
+   not settle it; one question asked where nothing has been looked at can.
+   Kansas is that question's Q1; see Decisions, 2026-09-23. Narrowing the
+   question on an area already scanned would not do.
    **(b) A lead the day-night check turned up, not a finding.** Oklahoma's
    autumn highs with North Atlantic spring SST widen the day-night range
    (+2.4 C per C, r +0.46, p 0.001 uncorrected), and Oklahoma's autumn rain
    falls with the North Atlantic (r -0.33, p 0.052, q 1.0, at SON rather than
    MAM). Together that reads like drier, sunnier autumns when the Atlantic is
-   warm -- plausibly its multidecadal phase, which detrending damps. Nobody
-   asked it; if it is to count, it has to be asked as a stated question
-   somewhere it has not been looked at, as (a) describes.
+   warm -- plausibly its multidecadal phase, which detrending damps. Stated
+   for Kansas as Q2 of the same registration.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.
@@ -388,6 +385,42 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-23: **Stated before Kansas was fetched: two questions and one rule.**
+  Kansas has no station data in the store and no finding of any kind, so
+  nothing below was chosen by looking at it. It sits between Oklahoma, where
+  both links were named, and North Dakota, where the first was only a hint: one
+  state that tests both how far the south-central autumn pattern reaches and
+  whether Oklahoma's North Atlantic lead is more than one state's. Run exactly
+  this, and nothing else on Kansas until the answer is recorded:
+  `wxledger fetch --state KS`, then `wxledger scan --state KS --detectors
+  stated --ask tmin_mean_SON:gulf_of_mexico:SON:+ --ask
+  tmax_mean_SON:north_atlantic:MAM:+` (default --min-years 30, stated as of
+  007e24f).
+  **Q1.** Kansas autumn (SON) mean daily low rises with Gulf of Mexico SON SST,
+  same year: the basin and lag Van Buren and Oklahoma both named.
+  **Q2.** Kansas autumn (SON) mean daily high rises with North Atlantic MAM SST,
+  same year: Oklahoma's strongest named row, never asked anywhere else.
+  **Rule.** Each is ocean's composite and null at one lag, one-sided; the two
+  are one BY family, and a question is confirmed when q <= 0.05 in the stated
+  direction -- one-sided p <= 0.017 for one alone, or <= 0.033 for both.
+  Measured power at that bar, one alone: 0.32 / 0.70 / 0.93 at a true r near
+  0.23 / 0.33 / 0.45, so a miss at r near 0.3 happens about a third of the time
+  and reads "not demonstrated", never "absent". A question Kansas cannot
+  answer is not asked rather than failed; a correlation the other way is a
+  failure to confirm. Read beside them and never tested: each question's
+  day-night split, where Oklahoma predicts a flat range for Q1 and a widening
+  one for Q2.
+  **What each outcome means.** Q1 confirmed: the autumn pattern reaches about
+  38.5 N, and with North Dakota's weaker hint at another lag, the working
+  reading becomes a southern-plains pattern fading northward. Q1 not
+  confirmed: it stops between Oklahoma and Kansas, or is weaker there than
+  this test can see. Q2 confirmed: the North Atlantic link is regional, not one
+  state's search result. Q2 not confirmed: Oklahoma's row stays a lead.
+  **Rejected.** Running ocean's full scan on Kansas first, whose family would
+  contain both questions and whose answer would be read after looking.
+  Two-sided tests, when two areas already fix the sign. Asking the range as a
+  third tested question: Oklahoma only described it, and a third test would
+  dilute two that have reasons behind them.
 - 2026-09-12: **Seasonal questions are ALL four seasons for every series, never
   summer alone.** The annual summer result is what prompted asking; adding only
   summer would have chosen the test after seeing where the data pointed, which
