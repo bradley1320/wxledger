@@ -266,6 +266,23 @@ believes it.*
   text said "the lag the search chose" over a stated lag, and neither detector
   carried the pre-1950 caveat CLAUDE.md requires. 560 tests.
 
+- 2026-09-24: **South Dakota confirms the autumn-nights question too, and more
+  strongly than the transect predicted.** Stated and pushed in 1b8d0bc before
+  `fetch --state SD` ran (206 stations, no errors); then the registered command
+  exactly, and nothing else. Autumn (SON) mean daily low with Gulf of Mexico
+  SON, same year: r +0.382 on 32 stations, 1961-2025, one-sided p 0.0021 --
+  confirmed, above the +0.23 to +0.31 stated for the record. Along the plains
+  the link now reads Oklahoma +0.52 (found by search, so likely inflated),
+  Kansas +0.42 and South Dakota +0.38 (both stated), North Dakota about +0.25 on
+  a small panel. It barely fades from 38.6 N to 44.4 N: Nebraska, between two
+  confirmed states, needs no run of its own, and any edge lies north of South
+  Dakota. The day-night split did not come back flat as Oklahoma and Kansas
+  predicted. On the 34 stations reporting both -- 1986-2025 only, a short
+  panel -- nights move +1.20 C per degree of Gulf anomaly and days +0.40, range
+  -0.80 (r -0.20, p 0.21). Not significant, uncorrected, and description only,
+  but it leans the way moisture would rather than one air mass: a hint that
+  the northern end of the pattern works differently.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -369,23 +386,31 @@ q 0.05, all from scan; none survived review.*
    right for a record comparison but blunt. Distinguish a break inside the
    recent window from one decades earlier.
 8. **The autumn nights-ocean link is confirmed outside the search, and it is
-   not Gulf humidity.** Named by search in Van Buren, replicated in Oklahoma,
-   confirmed as a stated question in Kansas, absent in Washington, a hint in
-   North Dakota; in all three south-central areas days warm with the nights.
+   not Gulf humidity in the south.** Named by search in Van Buren, replicated
+   in Oklahoma, confirmed as stated questions in Kansas and South Dakota,
+   absent in Washington, a hint in North Dakota; in the three south-central
+   areas days warm with the nights.
    Its North Atlantic companion -- warm Atlantic springs, drier and sunnier
    southern-plains autumns -- is confirmed in Kansas too. What remains:
-   **(a) Where it stops -- stated for South Dakota, not yet run.** r falls from
-   about 0.55 to 0.25 between Arkansas and North Dakota; South Dakota's one
-   stated question places the fade, with Nebraska next only if it misses. See
-   Decisions, 2026-09-24. A scanned area would not do.
+   **(a) Where it stops -- north of South Dakota, if anywhere.** Confirmed at
+   +0.42 in Kansas and +0.38 in South Dakota; only North Dakota's weaker hint,
+   at a shifted lag, suggests an edge, and North Dakota is scanned, so it
+   cannot be asked again. Whether the pattern changes character northward
+   matters more now than where it ends; see (c).
    **(b) What the North Atlantic link is.** Highs move nearly three times as
    far as lows, and Oklahoma's autumn rain falls with the Atlantic (r -0.33,
    p 0.052, unnamed). If this is the Atlantic's multidecadal phase drying
    southern-plains autumns, SON precipitation should fall with it wherever
    the highs rise -- a stated question for the next new area. Detrending damps
    a 60-70 year swing, so any AMO-shaped link here is a floor, not an estimate.
-   **(c) Kansas is open now.** Its stated answer is recorded, so a full scan
-   of Kansas is exploration again, and none of it can change these two rows.
+   **(c) Does the mechanism change northward?** Oklahoma and Kansas warm days
+   and nights together; South Dakota's short paired panel leans toward nights
+   alone (range r -0.20, p 0.21, 1986-2025). A longer paired panel there, or
+   the range asked as a stated question in a new northern area, would say
+   whether moisture takes over where the air-mass pattern fades.
+   **(d) Kansas and South Dakota are open now.** Their stated answers are
+   recorded, so a full scan of either is exploration again, and none of it can
+   change those rows.
 9. **sweep.py quotes `fdr.floor_factor` as its smallest reachable q, which
    overstates it by a factor of m.** Found by the 2026-09-12 review of a
    different module; pre-existing and deliberately left out of that diff.
