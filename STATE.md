@@ -374,9 +374,10 @@ q 0.05, all from scan; none survived review.*
    North Dakota; in all three south-central areas days warm with the nights.
    Its North Atlantic companion -- warm Atlantic springs, drier and sunnier
    southern-plains autumns -- is confirmed in Kansas too. What remains:
-   **(a) Where it stops.** r falls from about 0.55 to 0.25 between Arkansas and
-   North Dakota. One more stated question in Nebraska or South Dakota would
-   place the fade; a scanned area would not.
+   **(a) Where it stops -- stated for South Dakota, not yet run.** r falls from
+   about 0.55 to 0.25 between Arkansas and North Dakota; South Dakota's one
+   stated question places the fade, with Nebraska next only if it misses. See
+   Decisions, 2026-09-24. A scanned area would not do.
    **(b) What the North Atlantic link is.** Highs move nearly three times as
    far as lows, and Oklahoma's autumn rain falls with the Atlantic (r -0.33,
    p 0.052, unnamed). If this is the Atlantic's multidecadal phase drying
@@ -405,6 +406,39 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-09-24: **Stated before South Dakota was fetched: one question, one rule.**
+  South Dakota has no station data in the store and no finding of any kind, so
+  nothing below was chosen by looking at it. The question is where the autumn
+  nights-Gulf link fades: confirmed in Kansas (38.6 N, r +0.42), a hint in North
+  Dakota (47.5 N, about +0.25 at this lag on a 12-station panel), and South
+  Dakota (44.4 N) between them on the same plains transect. Run exactly this,
+  and nothing else on South Dakota until the answer is recorded:
+  `wxledger fetch --state SD`, then `wxledger scan --state SD --detectors
+  stated --ask tmin_mean_SON:gulf_of_mexico:SON:+` (default --min-years 30,
+  stated as of 7830f64).
+  **Q.** South Dakota autumn (SON) mean daily low rises with Gulf of Mexico SON
+  SST, same year: the basin and lag Van Buren, Oklahoma and Kansas share.
+  **Rule.** Ocean's composite and null at that one lag, one-sided; a family of
+  one, so confirmed when one-sided p <= 0.05 with r positive. Expected r from
+  the transect, stated for the record and not tested: about +0.23 to +0.31,
+  where the measured power of one stated question is about 0.5 to 0.8 -- so a
+  miss happens about one time in three even if the link is there at +0.25, and
+  reads "not demonstrated", never "absent". If South Dakota cannot answer, the
+  question is not asked rather than failed. Read beside it and never tested:
+  the day-night split, where Oklahoma and Kansas predict a flat range.
+  **What each outcome means.** Confirmed: the pattern reaches about 44 N,
+  Nebraska lies between two confirmed states, and with North Dakota's weak
+  hint just beyond, the fade is gradual across the northern plains rather than
+  an edge. Not confirmed: the link is not demonstrated at 44 N -- either it
+  fades out between Kansas and South Dakota or it is too weak there for this
+  test -- and Nebraska, stated the same way, is the next run to bracket it.
+  **Rejected.** Nebraska first: at an expected r of about +0.35 it would almost
+  surely confirm and leave the question where it is, so placing the fade would
+  take two runs where South Dakota most likely takes one. Asking North
+  Dakota's summer lag beside the autumn one: a lag shift northward is its own
+  question, and as a family of two it would cut this question's power from
+  about 0.83 to 0.70 at r 0.33. A combined Nebraska and South Dakota panel,
+  which would blur the very latitude being placed.
 - 2026-09-23: **Stated before Kansas was fetched: two questions and one rule.**
   Kansas has no station data in the store and no finding of any kind, so
   nothing below was chosen by looking at it. It sits between Oklahoma, where
