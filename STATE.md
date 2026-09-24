@@ -307,6 +307,22 @@ believes it.*
   Washington cannot build a composite and say so: in Van Buren most stations'
   snow records stop covering in 2010, when the P fill ended. 567 tests.
 
+- 2026-09-24: **The storms themselves.** `snow` now ranks each area's ten
+  biggest snowstorms. A storm day is one on which a fifth of the reporting
+  stations (three at least) measured an inch or more; consecutive storm days are
+  one storm; a station's storm total counts only if it reported every day of the
+  storm, because a blank is not a zero; storms rank by the median total, so a
+  storm that covered the area outranks one gauge's heavy day; and each is matched
+  to Storm Events' winter reports in the area's counties, which exist only from
+  1996 -- an older storm says there is nothing to match. Van Buren's list opens
+  with 18-19 Feb 1921 (typically 18.0 in over 10 stations, 24.5 at Subiaco) and
+  6-7 Jan 1988 (11.0 in over 19), the storm the motifs engine paired from snow
+  depth on 2026-09-10; 9-10 Jan 2025 and 23-25 Jan 2026 each match 11-12 Storm
+  Events Winter Storm reports. Kansas's opens with the 12-17 Mar 1924 blizzard
+  (13.7 in typical over 86 stations, 29.0 at Hoxie), then Feb 1980 and the
+  21-22 Feb 2013 blizzard (84 Winter Storm and 17 Heavy Snow reports).
+  Descriptive, never tested. 570 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -383,12 +399,11 @@ q 0.05, all from scan; none survived review.*
    (F2+ 0.63/yr to 1987 against 0.26/yr since) is partly rating practice, since
    pre-1975 F-scale ratings were assigned retrospectively and ran high. That
    caveat is not in the detector's own output yet.
-2. **Snow: the storms themselves.** Trends are done (see What's done). Still
-   invisible: the biggest snowstorms at a place -- multi-day station totals
-   across the area, ranked, cross-referenced with Storm Events' winter-storm
-   zone rows -- which is what was first asked. And places like Van Buren, where
-   no composite reaches the present, could still get a trend over the years
-   their stations do cover, if a window may end before the latest year.
+2. **Snow where no composite reaches the present.** Trends and storms are done
+   (see What's done). Van Buren and Washington cannot build a snow composite
+   ending in the latest year, because most stations' snow records stop covering
+   in 2010; a window allowed to end earlier would give them a trend over the
+   years their stations do cover, labelled as ending there.
 3. **Fix what misleads the reader now:** scan titles quote a share ratio
    about three times the tested effect; the report calls sweep's q
    Benjamini-Hochberg; motifs rows sort by station name within tied q, so

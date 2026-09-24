@@ -22,8 +22,10 @@ from wxledger.findings import Finding
 AREA = "snow test area"
 
 
-def _sel(stations):
-    return SimpleNamespace(stations=list(stations), area=SimpleNamespace(label=AREA))
+def _sel(stations, counties=()):
+    return SimpleNamespace(
+        stations=list(stations), counties=list(counties), area=SimpleNamespace(label=AREA)
+    )
 
 
 def _insert(con, rows):
@@ -149,8 +151,12 @@ def declining(tmp_path_factory):
 
 def test_a_planted_decline_is_named_and_survives_complete_records(declining):
     found = snow.run(declining, _sel(["W1", "W2", "W3", "W4"]), min_years=30)
-    by = {f.evidence["series"]: f for f in found}
+    by = {f.evidence["series"]: f for f in found if "series" in f.evidence}
     assert set(by) == set(snow.SERIES)
+    # the storms follow the trends, ranked and untested
+    ranked = [f for f in found if "rank" in f.evidence]
+    assert [f.evidence["rank"] for f in ranked] == list(range(1, len(ranked) + 1))
+    assert ranked and all(f.p_value is None for f in ranked)
     for name in ("snowfall_total", "snow_days_ge_25.4"):
         f = by[name]
         ev = f.evidence
@@ -164,7 +170,7 @@ def test_a_planted_decline_is_named_and_survives_complete_records(declining):
         assert f.begin_date.month == 7 and f.end_date.month == 6
         json.dumps(ev, allow_nan=False)
     # the family is snow's own three series, not trend's
-    assert all(f.evidence["n_within_run"] == 3 for f in found)
+    assert all(f.evidence["n_within_run"] == 3 for f in by.values())
 
 
 def test_a_direction_made_by_missing_days_is_not_named():
@@ -205,7 +211,7 @@ def test_an_area_that_cannot_composite_says_why(tmp_path):
     """Two stations cannot make a composite. Every series still comes back,
     untested, with the reason -- never silently absent."""
     con = _snow_store(tmp_path, n_stations=2)
-    found = snow.run(con, _sel(["W1", "W2"]), min_years=30)
+    found = [f for f in snow.run(con, _sel(["W1", "W2"]), min_years=30) if "series" in f.evidence]
     assert {f.evidence["series"] for f in found} == set(snow.SERIES)
     for f in found:
         assert f.p_value is None
@@ -219,3 +225,65 @@ def test_snow_never_joins_trends_family():
     join every ocean family, and trend's own, and move every published q."""
     assert not set(snow.SERIES) & set(trend.SERIES)
     assert all(s["element"] not in snow.ELEMENTS for s in trend.SERIES.values())
+
+
+# -------------------------------------------------------------------- storms
+
+
+def test_consecutive_storm_days_are_one_storm():
+    d = np.array(
+        ["2011-02-01", "2011-02-02", "2011-02-03", "2011-02-05", "2011-02-06"],
+        dtype="datetime64[D]",
+    )
+    n_rep = np.array([10, 10, 10, 10, 2])
+    n_inch = np.array([5, 2, 1, 3, 2])
+    runs = snow._storm_runs(d, n_rep, n_inch)
+    # 3 Feb is under a fifth of reporters, 6 Feb has too few reporting at all
+    assert runs == [
+        (dt.date(2011, 2, 1), dt.date(2011, 2, 2)),
+        (dt.date(2011, 2, 5), dt.date(2011, 2, 5)),
+    ]
+
+
+def test_a_storm_says_its_dates_the_way_a_person_would():
+    assert snow._when(dt.date(2021, 2, 14), dt.date(2021, 2, 14)) == "14 Feb 2021"
+    assert snow._when(dt.date(2021, 2, 14), dt.date(2021, 2, 17)) == "14-17 Feb 2021"
+    assert snow._when(dt.date(2011, 1, 31), dt.date(2011, 2, 2)) == "31 Jan-2 Feb 2011"
+    assert snow._when(dt.date(1968, 12, 30), dt.date(1969, 1, 1)) == "30 Dec 1968-1 Jan 1969"
+
+
+def test_storms_rank_by_median_drop_a_station_with_a_blank_and_match_storm_events(tmp_path):
+    """A two-day 2011 storm and a one-day 1990 one. One station has a blank on
+    the storm's second day: it has no total for that storm, because a blank
+    snow day is not a zero, rather than a total that is half the truth."""
+    con = store.connect(tmp_path)
+    for s in range(4):
+        con.execute(
+            "INSERT INTO stations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [f"W{s + 1}", 38.5, -98.0, 500.0, "KS", f"SNOW {s}", None, None, None],
+        )
+    rows = []
+    for sid in ("W1", "W2", "W3", "W4"):
+        rows.append((sid, dt.date(2011, 2, 1), "SNOW", 150.0, None))
+        if sid != "W4":
+            rows.append((sid, dt.date(2011, 2, 2), "SNOW", 150.0, None))
+        rows.append((sid, dt.date(1990, 1, 10), "SNOW", 100.0, None))
+        rows.append((sid, dt.date(2011, 2, 5), "SNOW", 10.0 if sid == "W1" else 0.0, "P"))
+    _insert(con, rows)
+    con.execute(
+        "INSERT INTO events (source, source_id, event_type, begin_ts, end_ts, ingested_at) "
+        "VALUES ('ncei_storm_events', 'E1', 'Winter Storm', TIMESTAMP '2011-02-01 06:00', "
+        "TIMESTAMP '2011-02-02 12:00', now())"
+    )
+    con.execute("INSERT INTO event_counties VALUES ('ncei_storm_events', 'E1', '20001', 'zone')")
+    found = snow.storms(con, _sel(["W1", "W2", "W3", "W4"], counties=["20001"]))
+    assert [f.evidence["first_day"] for f in found] == ["2011-02-01", "1990-01-10"]
+    big, small = found
+    assert big.evidence["n_stations"] == 3  # W4's blank day keeps it out
+    assert big.evidence["median_mm"] == 300.0
+    assert big.title.startswith("Snowstorm 1 of 2 since 1990: 1-2 Feb 2011, typically 300 mm")
+    assert big.evidence["storm_events"] == {"Winter Storm": 1}
+    assert small.evidence["storm_events"] is None
+    assert "no winter reports before 1996" in small.detail
+    assert big.p_value is None and big.subject == "storm 01, 2011-02-01"
+    json.dumps(big.evidence, allow_nan=False)

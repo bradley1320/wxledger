@@ -132,6 +132,18 @@ stations with complete records falling -- smaller, the same way.
 **Where no composite can be built** the finding says so and why, rather than
 leaving the series silently absent.
 
+**The biggest storms.** Beside the trends, the area's ten biggest snowstorms,
+ranked. A storm day is one on which at least a fifth of the area's reporting
+stations, and at least three, measured an inch or more of new snow; consecutive
+storm days are one storm. A station's storm total counts only if it reported
+every day of the storm -- a blank is not a zero -- and storms rank by the median
+total over those stations, so a storm that covered the area outranks one gauge's
+heavy day. Each is matched to Storm Events' winter reports in the area's
+counties, a day either side. Storm Events records winter weather only from 1996,
+so an older storm has nothing to match and says so rather than implying no one
+reported it. Descriptive: ranked, never tested. The oldest storms rest on few
+stations, and every title carries the count.
+
 **What this cannot see.** How snow was measured. Snowfall measured every six
 hours reads larger than one daily measurement of the same storm, and first-order
 stations changed practice over the record; no homogeneity screen exists for snow,
@@ -287,7 +299,7 @@ def _not_built(
             "label": SERIES[name]["label"],
             "built": False,
             "reason": reason,
-            "n_stations": len(members),
+            "stations_with_enough_years": len(members),
             "reaching_latest": reaching,
             "last_covered_years": lasts,
         },
@@ -364,10 +376,221 @@ def _finish(f: Finding) -> None:
     )
 
 
+# ------------------------------------------------------------------ storms
+
+# A storm day: at least this share of the area's reporting stations measured an
+# inch or more of new snow, with at least STORM_MIN_REPORTING of them reporting.
+# Consecutive storm days are one storm.
+STORM_SHARE = 0.2
+STORM_MIN_REPORTING = 3
+N_STORMS = 10
+# Storm Events' winter types. It records them from 1996 only: before that its
+# schema held tornado, hail and wind alone (CLAUDE.md), so an older storm has no
+# report to match and the finding says why rather than that none was filed.
+WINTER_EVENTS = ("Winter Storm", "Heavy Snow", "Blizzard", "Winter Weather", "Ice Storm", "Sleet")
+WINTER_EVENTS_FROM = 1996
+
+
+def _daily_counts(
+    con: duckdb.DuckDBPyConnection, stations: list[str]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(dates, stations reporting snowfall, stations with an inch or more), one
+    row per date any of them reported."""
+    ph = ", ".join("?" for _ in stations)
+    res = con.execute(
+        f"""
+        SELECT date, count(*) AS n_rep,
+               count(*) FILTER (WHERE value >= {ONE_INCH_MM}) AS n_inch
+        FROM (
+            SELECT station_id, date, avg(value) AS value FROM daily_obs
+            WHERE element = 'SNOW' AND NOT isnan(value) AND station_id IN ({ph})
+            GROUP BY 1, 2
+        )
+        GROUP BY 1 ORDER BY 1
+        """,
+        stations,
+    ).fetchnumpy()
+    return (
+        np.asarray(res["date"]).astype("datetime64[D]"),
+        np.asarray(res["n_rep"], dtype=int),
+        np.asarray(res["n_inch"], dtype=int),
+    )
+
+
+def _storm_runs(
+    dates: np.ndarray, n_rep: np.ndarray, n_inch: np.ndarray
+) -> list[tuple[dt.date, dt.date]]:
+    """Maximal runs of consecutive storm days, as (first, last) dates."""
+    storm = (n_rep >= STORM_MIN_REPORTING) & (n_inch >= 1) & (n_inch >= STORM_SHARE * n_rep)
+    runs: list[list[dt.date]] = []
+    for d in dates[storm].tolist():
+        if runs and (d - runs[-1][1]).days == 1:
+            runs[-1][1] = d
+        else:
+            runs.append([d, d])
+    return [(a, b) for a, b in runs]
+
+
+def _storm_days(start: dt.date, end: dt.date) -> list[dt.date]:
+    return [start + dt.timedelta(days=k) for k in range((end - start).days + 1)]
+
+
+def _storm_values(
+    con: duckdb.DuckDBPyConnection, stations: list[str], days: list[dt.date]
+) -> dict[tuple[str, dt.date], float]:
+    """(station, date) -> snowfall on every storm day. A station-day with no
+    row is absent from the result, and that absence is the point."""
+    if not days:
+        return {}
+    ph = ", ".join("?" for _ in stations)
+    rows = con.execute(
+        f"""
+        SELECT station_id, date, avg(value) FROM daily_obs
+        WHERE element = 'SNOW' AND NOT isnan(value) AND station_id IN ({ph})
+          AND list_contains(?::DATE[], date)
+        GROUP BY 1, 2
+        """,
+        [*stations, days],
+    ).fetchall()
+    return {(sid, d): float(v) for sid, d, v in rows}
+
+
+def _winter_events(
+    con: duckdb.DuckDBPyConnection, counties: list[str], start: dt.date, end: dt.date
+) -> dict[str, int] | None:
+    """Storm Events' winter reports in the area's counties over the storm, a
+    day either side, by type; None before 1996, when none were recorded."""
+    if start.year < WINTER_EVENTS_FROM or not counties:
+        return None
+    cph = ", ".join("?" for _ in counties)
+    tph = ", ".join("?" for _ in WINTER_EVENTS)
+    rows = con.execute(
+        f"""
+        SELECT e.event_type, count(DISTINCT e.source_id) AS n
+        FROM events e JOIN event_counties c USING (source, source_id)
+        WHERE c.county_fips IN ({cph}) AND e.event_type IN ({tph})
+          AND CAST(e.begin_ts AS DATE) <= ?
+          AND CAST(coalesce(e.end_ts, e.begin_ts) AS DATE) >= ?
+        GROUP BY 1 ORDER BY n DESC, 1
+        """,
+        [*counties, *WINTER_EVENTS, end + dt.timedelta(days=1), start - dt.timedelta(days=1)],
+    ).fetchall()
+    return {str(t): int(n) for t, n in rows}
+
+
+def _mm_in(mm: float) -> str:
+    return f"{mm:.0f} mm ({mm / ONE_INCH_MM:.1f} in)"
+
+
+def _when(start: dt.date, end: dt.date) -> str:
+    """'14 Feb 2021', '14-17 Feb 2021', '31 Jan-2 Feb 2011', '30 Dec 1968-1 Jan 1969'."""
+    if start == end:
+        return f"{start.day} {start:%b %Y}"
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start.day}-{end.day} {end:%b %Y}"
+    if start.year == end.year:
+        return f"{start.day} {start:%b}-{end.day} {end:%b %Y}"
+    return f"{start.day} {start:%b %Y}-{end.day} {end:%b %Y}"
+
+
+def storms(con: duckdb.DuckDBPyConnection, sel: Any, *, n: int = N_STORMS) -> list[Finding]:
+    """The area's biggest snowstorms, ranked by the median storm total over the
+    stations that reported every day of the storm. Descriptive: no p-value."""
+    area = sel.area.label
+    stations = list(dict.fromkeys(sel.stations))
+    if not stations:
+        return []
+    dates, n_rep, n_inch = _daily_counts(con, stations)
+    if dates.size == 0:
+        return []
+    runs = _storm_runs(dates, n_rep, n_inch)
+    values = _storm_values(con, stations, [d for s, e in runs for d in _storm_days(s, e)])
+    scored = []
+    for start, end in runs:
+        days = _storm_days(start, end)
+        totals = {
+            sid: sum(values[(sid, d)] for d in days)
+            for sid in stations
+            if all((sid, d) in values for d in days)
+        }
+        if len(totals) >= STORM_MIN_REPORTING:
+            scored.append((float(np.median(list(totals.values()))), start, end, totals))
+    if not scored:
+        return []
+    scored.sort(key=lambda s: (-s[0], s[1]))
+    covered = dates[n_rep >= STORM_MIN_REPORTING].tolist()
+    since = covered[0].year if covered else scored[0][1].year
+    names = trend._names(con, stations)
+    counties = [str(c) for c in (getattr(sel, "counties", None) or [])]
+    out: list[Finding] = []
+    for rank, (median, start, end, totals) in enumerate(scored[:n], 1):
+        ranked = sorted(totals.items(), key=lambda kv: -kv[1])
+        top_sid, top = ranked[0]
+        top_name = names.get(top_sid) or top_sid
+        events = _winter_events(con, counties, start, end)
+        if events is None:
+            reported = (
+                "Storm Events holds no winter reports before 1996, so there is none to match."
+            )
+        elif events:
+            listed = ", ".join(f"{t} ({k})" for t, k in events.items())
+            reported = f"Storm Events winter reports in the area's counties: {listed}."
+        else:
+            reported = "Storm Events holds no winter report in the area's counties for these dates."
+        days = len(_storm_days(start, end))
+        out.append(
+            Finding(
+                detector=DETECTOR,
+                area=area,
+                subject=f"storm {rank:02d}, {start.isoformat()}",
+                title=(
+                    f"Snowstorm {rank} of {len(scored)} since {since}: {_when(start, end)}, "
+                    f"typically {_mm_in(median)} across {len(totals)} stations, up to "
+                    f"{_mm_in(top)} at {top_name}"
+                ),
+                detail=(
+                    f"Snowfall summed over the storm's {days} day(s) at every station that "
+                    f"reported every one of them ({len(totals)} stations); a station with a "
+                    "blank day in the storm is left out, because a blank snow day is not a "
+                    f"zero. Median {_mm_in(median)}, mean "
+                    f"{_mm_in(float(np.mean(list(totals.values()))))}, most {_mm_in(top)} at "
+                    f"{top_name} ({top_sid}). A storm day is one on which at least a fifth "
+                    "of the area's reporting stations measured an inch or more of new snow, "
+                    "and consecutive storm days are one storm. Ranked by the median, so a "
+                    f"storm that covered the area outranks one gauge's heavy day. {reported} "
+                    "Descriptive: ranked, not tested."
+                ),
+                begin_date=start,
+                end_date=end,
+                evidence={
+                    "rank": rank,
+                    "of": len(scored),
+                    "since": since,
+                    "first_day": start.isoformat(),
+                    "last_day": end.isoformat(),
+                    "days": days,
+                    "n_stations": len(totals),
+                    "median_mm": round(median, 1),
+                    "mean_mm": round(float(np.mean(list(totals.values()))), 1),
+                    "max_mm": round(top, 1),
+                    "max_station": top_sid,
+                    "max_station_name": top_name,
+                    "station_totals": [
+                        {"station_id": sid, "name": names.get(sid), "total_mm": round(v, 1)}
+                        for sid, v in ranked[:25]
+                    ],
+                    "storm_events": events,
+                },
+            )
+        )
+    return out
+
+
 def run(con: duckdb.DuckDBPyConnection, sel: Any, *, min_years: int = 30) -> list[Finding]:
     """One area finding per series in SERIES, subject the area label: tested
-    where a composite can be built, and saying why where it cannot. sel is
-    duck-typed (stations, area.label); see METHOD."""
+    where a composite can be built, and saying why where it cannot. Then the
+    area's biggest snowstorms, descriptive. sel is duck-typed (stations,
+    area.label, counties); see METHOD."""
     area = sel.area.label
     stations = list(dict.fromkeys(sel.stations))
     if not stations:
@@ -403,4 +626,4 @@ def run(con: duckdb.DuckDBPyConnection, sel: Any, *, min_years: int = 30) -> lis
     for f, q in zip(tested, qs, strict=True):
         trend._apply_within_run_q(f, q, len(tested))
         _finish(f)
-    return found
+    return found + storms(con, sel)
