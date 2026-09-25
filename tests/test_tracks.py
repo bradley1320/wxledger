@@ -864,3 +864,35 @@ def test_calibration_and_power_run_end_to_end(tmp_path, background):
     assert len(pw["cells"]) == 1 and pw["cells"][0]["planted"] >= 1
     json.dumps(cal, allow_nan=False)
     json.dumps(pw, allow_nan=False)
+
+
+def test_the_population_fit_has_settled_by_pop_iter(tmp_path, monkeypatch):
+    """POP_ITER alternates the population coefficient with a background
+    re-estimated from population-weighted tracks. A fixed number of rounds is
+    only safe if the fit has stopped moving by then: otherwise beta, and every
+    population-model expectation with it, would depend on an arbitrary count."""
+    con, _town, _open = _town_field(tmp_path)
+    prob = tracks._build_problem(con, _Sel(), margin_km=MARGIN)
+    tr = prob.tr
+    ax, ay = tracks._snap(tr, prob.storms, prob.frame, tr.ax, tr.ay)
+    at = tracks._fit(prob, ax, ay, 60.0).beta
+    monkeypatch.setattr(tracks, "POP_ITER", 10 * tracks.POP_ITER)
+    far = tracks._fit(prob, ax, ay, 60.0).beta
+    assert max(abs(a - b) for a, b in zip(at, far, strict=True)) < 1e-3, (at, far)
+    assert max(at) > 0.1  # and there was something to fit: the towns draw ratings
+
+
+def test_every_count_line_warns_that_old_ratings_ran_high():
+    """The count lines set the whole record beside the years since 1996, which
+    reads as a decline in strong tornadoes. Ratings before about 1975 were
+    assigned years later and ran high, and the line has to say so where it
+    invites the comparison."""
+    row = {
+        "tracks": [1, 2, 3, 4, 5, 6],
+        "track_percentile": [50.0] * 6,
+        "storm_days": [1, 2, 3, 4, 5, 6],
+        "expected_background": [1.0] * 6,
+    }
+    line = tracks._f1_line({"F1/EF1+ all years": row, "F1/EF1+ 1996+": row})
+    assert tracks.RATING_CAVEAT in line
+    assert "before about 1975" in line and "overstates any decline" in line

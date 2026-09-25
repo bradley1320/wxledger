@@ -101,7 +101,17 @@ BLOCK_LINK_KM = 2.0 * R_MAX_KM
 CONVECTIVE_DAY_SHIFT_H = 6  # SPC's convective day runs 12Z-12Z, 06:00-06:00 CST
 POP_SCALE_KM = 5.0  # town scale for the population covariate
 POP_FLOOR_PER_KM2 = 10.0  # rural Arkansas is 10-20 people per square km
-POP_ITER = 4  # background and population coefficient, fitted alternately
+# Background and population coefficient, fitted alternately. Four is well past
+# convergence: on the real Van Buren selection every beta moves under 1e-4 from
+# the third round to the fortieth (measured 2026-09-24), and a test pins it.
+POP_ITER = 4
+# Printed wherever whole-record rated counts sit beside the modern half's.
+RATING_CAVEAT = (
+    "F-scale ratings before about 1975 were assigned years later from newspaper and "
+    "damage accounts and run high, so the early decades carry more F1-and-up tornadoes "
+    "than modern rating would give them: the whole record set against the years since "
+    "1996 overstates any decline in strong tornadoes."
+)
 MIN_EXPECTED = 2.0  # a window must expect two tracks to be a cluster, either way
 MAX_CLUSTERS = 3  # primary plus two secondaries, per model and direction
 TITLE_Q = 0.05
@@ -452,7 +462,12 @@ Buren, 11 counties, 3,919 tracks and 1,768 centres, 37 seconds; Arkansas, 75 cou
 tracks and 11,070 centres, 3 minutes 26 seconds. Both at the default 999 relocations per model.
 
 **Known limits.** Circles on a lattice, not county polygons. A track is a straight segment; a \
-curving path is measured to its chord. 2020 population stands in for every year from 1950. The \
+curving path is measured to its chord. 2020 population stands in for every year from 1950. \
+F-scale ratings before about 1975 were assigned years later and run high, so the whole record \
+holds more F1-and-up tornadoes per year than modern rating would give it. Each era is tested \
+against its own era's background, which absorbs that wherever the old practice ran high evenly \
+across the region, so it reaches the count lines -- where the whole record sits beside the \
+years since 1996, and every such line says so -- and not, to first order, the p-values. The \
 storm-block link is a rule, not an observation: two separate storms on one day within about 60 \
 km become one block, which makes the test slightly more conservative, never less. The \
 cross-validation, the population fit and the background see the same data as the test, and none \
@@ -2518,7 +2533,11 @@ def _f1_line(table: dict[str, Any]) -> str:
         f"{seq(b['storm_days'])} days since 1996 (percentiles "
         f"{seq(b['track_percentile'], '{:.0f}')}); the regional background expects "
         f"{seq(a['expected_background'], '{:.1f}')} and "
-        f"{seq(b['expected_background'], '{:.1f}')} days."
+        f"{seq(b['expected_background'], '{:.1f}')} days. "
+        # The counts invite a before-and-after reading the test never makes: set the
+        # whole record against the years since 1996 and the early decades look far
+        # more violent. Part of that is how they were rated, not how they were.
+        f"{RATING_CAVEAT}"
     )
 
 

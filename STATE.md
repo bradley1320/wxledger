@@ -357,6 +357,24 @@ believes it.*
   about a fifth (Kansas r +0.45): the pattern warms autumn afternoons far more
   than it dries them. The window opens in 1946, and the finding says so.
 
+- 2026-09-24: **The tornado detector is in the ledger at last, and says what
+  its counts cannot.** tracks was built on 2026-09-11 but only ever run from
+  scripts, so no report had carried it. Scanned for Van Buren (37 s): F1/EF1+
+  tornadoes passed within 10 km of Van Buren on 19 separate days in 1950-2025
+  against 6.2 the regional background expects (p 0.003, q 0.022, 100th
+  percentile of the area), in both halves of the record (3.9 times expected
+  before 1996, 2.4 since); a hotspot 4 km south of town (22 days against 6.1)
+  and one at Sallisaw, OK (17 against 4.2, q 0.049). Against the population
+  model the Van Buren excess is p 0.099: a tornado must damage something to be
+  rated, and 75,000 people live in that window, so it is a place that is hit
+  AND recorded more, and the ledger says it depends on the population term.
+  Two loose ends closed. POP_ITER is now tested: the alternating population fit
+  moves under 1e-4 from round three to forty on the real selection. And every
+  count line now says that F-scale ratings before about 1975 were assigned
+  later and run high, so the whole record set against the years since 1996
+  overstates any decline in strong tornadoes; METHOD says why that reaches the
+  count lines and not, to first order, the p-values. 579 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -425,14 +443,11 @@ q 0.05, all from scan; none survived review.*
   tornado must damage something to be rated.
 
 ## What's next
-1. **Finish `tracks.py`'s loose ends.** The detector is built and calibrated
-   (the bandwidth floor bug that rejected 38.3 percent of no-signal fields is
-   fixed, now 3.2). Still open: `POP_ITER` has no test; the population term is
-   fitted on a 2020 snapshot applied back to 1950, which assumes towns stay
-   where they are; and the strong-tornado decline it reports near Van Buren
-   (F2+ 0.63/yr to 1987 against 0.26/yr since) is partly rating practice, since
-   pre-1975 F-scale ratings were assigned retrospectively and ran high. That
-   caveat is not in the detector's own output yet.
+1. **tracks: population that moves.** POP_ITER is tested and the rating caveat
+   is in the output (see What's done). Still open: the population term is a
+   2020 census snapshot applied back to 1950, which assumes towns stayed where
+   they are; decennial county population since 1950 would let it move. And
+   tracks has been scanned for Van Buren only.
 2. **Snow where no composite reaches the present.** Trends and storms are done
    (see What's done). Van Buren and Washington cannot build a snow composite
    ending in the latest year, because most stations' snow records stop covering
