@@ -375,6 +375,24 @@ believes it.*
   overstates any decline in strong tornadoes; METHOD says why that reaches the
   count lines and not, to first order, the p-values. 579 tests.
 
+- 2026-09-24: **Arkansas statewide tornado map.** tracks over all 75 counties
+  (8,491 tracks, 210 s). One region stands out, just east and southeast of
+  Little Rock, seen two ways. Against the smooth regional background the best
+  window is 20 km around Scott: 59 separate days in 1950-2025 against 25.3
+  expected (p 0.001, q 0.008), holdout-confirmed (chosen on 1950-1995, it holds
+  27 against 13.7 in 1996-2025, p 0.003), but the population term explains it
+  entirely (p 0.87; 151,612 people in the window). Against the population model
+  the best window slides into open country 8 km east of Keo, 17 km away and
+  overlapping: 52 days against 23.4, p 0.012, q 0.050, at the bar, 2.3 and 2.2
+  times expected in the two halves. So that is the one place in the state that
+  looks hit more rather than only recorded more -- just. The quietest ground is
+  the mountains (Madison, Montgomery, Carroll) and Phillips County in the
+  Delta; the deepest hole, 24 km west of Rover in the Ouachitas (9 days against
+  32.6), is not named (q 0.083), and holes there are the least-verified thing
+  tracks reports. Pulaski County's centroid sits at the state's 100th
+  percentile. Barling, beside Fort Smith, carries a secondary window (49 days
+  against 22.7).
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -446,8 +464,10 @@ q 0.05, all from scan; none survived review.*
 1. **tracks: population that moves.** POP_ITER is tested and the rating caveat
    is in the output (see What's done). Still open: the population term is a
    2020 census snapshot applied back to 1950, which assumes towns stayed where
-   they are; decennial county population since 1950 would let it move. And
-   tracks has been scanned for Van Buren only.
+   they are; decennial county population since 1950 would let it move, and
+   the Keo window, named only under that population model and only at the
+   bar, is the finding most exposed to it. tracks has been scanned for Van Buren
+   and Arkansas.
 2. **Snow where no composite reaches the present.** Trends and storms are done
    (see What's done). Van Buren and Washington cannot build a snow composite
    ending in the latest year, because most stations' snow records stop covering
