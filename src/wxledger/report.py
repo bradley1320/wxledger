@@ -2590,9 +2590,10 @@ TRACKS_LEGEND = (
     "passed within the radius, each storm counted once however many tornadoes it laid down "
     "there. Tracks is the number of distinct SPC tracks in the same circle. Expected is the "
     "days the regional background predicts (Model bg), or that background times a population "
-    "term fitted to the tracks (Model pop), so a hotspot on a town is judged against the extra "
-    "tornadoes a town gets rated anyway. p is ranked against the largest excess (or deficit) "
-    "anywhere in the sweep, so searching every centre, radius and rating is already paid for."
+    "term fitted to the tracks, each tornado set against the census of its own decade (Model "
+    "pop), so a hotspot on a town is judged against the extra tornadoes a town gets rated "
+    "anyway. p is ranked against the largest excess (or deficit) anywhere in the sweep, so "
+    "searching every centre, radius and rating is already paid for."
 )
 
 

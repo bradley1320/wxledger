@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import duckdb
 import httpx
 import pytest
 
@@ -164,3 +165,113 @@ def test_population_vintages_are_separate_and_reload_cleanly(tmp_path):
     ).fetchall() == [(2010, 1), (2020, 1)]
     with pytest.raises(ValueError):
         population.ensure_population(con, tmp_path, vintage=1990)
+
+
+# ------------------------------------------------------------- county counts
+
+F_YEARS = list(range(1990, 1899, -10))
+
+
+def _forstall_line(fips, values, usps, name):
+    return f"{fips} " + " ".join(f"{v:>11}" for v in values) + f" {usps} {name}"
+
+
+# The 1900-1990 table's layout; totals rows carry values the parser never reads.
+FORSTALL = "\n".join(
+    [
+        "10/14/94",
+        "Population of Counties by Decennial Census: 1900 to 1990",
+        "",
+        " FIPS " + " ".join(f"{y:>11}" for y in F_YEARS),
+        _forstall_line("00000", [1] * 10, "US", "United States"),
+        _forstall_line("05000", [1] * 10, "AR", "Arkansas"),
+        _forstall_line(
+            "05033",
+            [42493, 36892, 25677, 21318, 22727, 23920, 22549, 25739, 23942, 21270],
+            "AR",
+            "Crawford County",
+        ),
+        _forstall_line("12000", [1] * 10, "FL", "Florida"),
+        _forstall_line(
+            "12025",
+            [1937094, 1625781, 1267792, 935047, 495084, 267739, 142955, 42753, 11933, 4955],
+            "FL",
+            "Dade County",
+        ),
+        _forstall_line("35000", [1] * 10, "NM", "New Mexico"),
+        _forstall_line("35006", [23794] + ["---"] * 9, "NM", "Cibola County"),
+    ]
+)
+
+
+def test_the_1900_to_1990_table_keeps_counties_and_renames_but_not_totals():
+    rows, states = population.parse_forstall(FORSTALL.replace("\n", "\r\n"))
+    assert states == {"05": "AR", "12": "FL", "35": "NM"}
+    got = {(y, f): p for y, f, p in rows}
+    assert got[(1950, "05033")] == 22727 and got[(1900, "05033")] == 21270
+    # Dade is Miami-Dade's old code for the same land: one key across the record
+    assert got[(1950, "12086")] == 495084 and not any(f == "12025" for _, f, _ in rows)
+    # '---' is a census before the county existed, not a zero
+    assert [(y, p) for y, f, p in rows if f == "35006"] == [(1990, 23794)]
+    assert not any(f.endswith("000") for _, f, _ in rows)  # no state or national totals
+
+
+def test_the_county_files_read_population_third_from_the_end():
+    y2000 = "05,033,Crawford,53247,35.5,-94.3\n02,188,Northwest Arctic, Borough,7208,67.0,-160.0\n"
+    assert population.parse_county_file(y2000, 2000) == [
+        (2000, "05033", 53247),
+        (2000, "02188", 7208),  # a comma inside a name cannot shift the count
+    ]
+    y2020 = (
+        "﻿STATEFP,COUNTYFP,COUNAME,STNAME,POPULATION,LATITUDE,LONGITUDE\n"
+        "05,033,Crawford,Arkansas,60133,+35.589,-094.244\n"
+        "46,113,Shannon,South Dakota,13586,+43.335,-102.555\n"
+    )
+    assert population.parse_county_file(y2020, 2010) == [
+        (2010, "05033", 60133),
+        (2010, "46102", 13586),  # Shannon is Oglala Lakota under its 2015 code
+    ]
+
+
+def test_county_counts_load_every_census_once_and_then_skip(tmp_path, monkeypatch):
+    con = store.connect(tmp_path)
+    files = {
+        "1900-90.txt": FORSTALL,
+        "cou_05_ar.txt": "05,033,Crawford,53247,35.5,-94.3\n",
+        "cou_12_fl.txt": "12,086,Miami-Dade,2253362,25.6,-80.4\n",
+        "cou_35_nm.txt": "35,006,Cibola,25595,35.1,-107.9\n",
+        "CenPop2010_Mean_CO.txt": "STATEFP,COUNTYFP,COUNAME,STNAME,POPULATION,LATITUDE,LONGITUDE\n"
+        "05,033,Crawford,Arkansas,61948,+35.5,-094.3\n",
+        "CenPop2020_Mean_CO.txt": "﻿STATEFP,COUNTYFP,COUNAME,STNAME,POPULATION,LATITUDE,LONGITUDE\n"
+        "05,033,Crawford,Arkansas,60133,+35.5,-094.3\n",
+    }
+    fetched = []
+
+    def fake_download(url, dest, client=None):
+        fetched.append(url.rsplit("/", 1)[-1])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(files[dest.name].encode("utf-8"))
+
+    monkeypatch.setattr(population, "download_file", fake_download)
+    first = population.ensure_county_population(con, tmp_path)
+    assert first["skipped"] is False and sorted(fetched) == sorted(files)
+    years = con.execute(
+        "SELECT year, population FROM county_population WHERE county_fips = '05033' ORDER BY year"
+    ).fetchall()
+    assert [y for y, _ in years] == list(population.COUNTY_YEARS)
+    assert years[-1] == (2020, 60133) and years[5] == (1950, 22727)
+    second = population.ensure_county_population(con, tmp_path)
+    assert second["skipped"] is True and len(fetched) == len(files)
+    keys = {
+        r[0]
+        for r in con.execute(
+            "SELECT key FROM ingest_log WHERE source = ?", ["census_county_pop"]
+        ).fetchall()
+    }
+    assert keys == {"counties:1900-1990", "counties:2000", "counties:2010", "counties:2020"}
+    # The same county twice is a parse fault, not a choice: the load fails and the
+    # counts already there stay.
+    before = con.execute("SELECT count(*) FROM county_population").fetchone()[0]
+    with pytest.raises(duckdb.ConstraintException):
+        population.load_counties(con, [(1950, "05033", 1), (1950, "05033", 2)])
+    assert con.execute("SELECT count(*) FROM county_population").fetchone()[0] == before

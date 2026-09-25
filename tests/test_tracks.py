@@ -136,12 +136,13 @@ def _write_store(path, rows, *, tracts=None, counties=COUNTIES, land=1600.0):
         )
         con.unregister("_t")
     if tracts is not None:
-        tx, ty, tp = tracts
+        tx, ty, tp = tracts[:3]
+        geoids = tracts[3] if len(tracts) > 3 else [f"{i:011d}" for i in range(len(tp))]
         tlat, tlon = _km_to_ll(np.asarray(tx), np.asarray(ty))
         con.register(
             "_p",
             {
-                "geoid": np.array([f"{i:011d}" for i in range(len(tp))]),
+                "geoid": np.array(geoids),
                 "population": np.asarray(tp, dtype=np.int64),
                 "lat": tlat,
                 "lon": tlon,
@@ -604,6 +605,120 @@ def test_the_population_term_discounts_a_town_hotspot_but_not_open_country(tmp_p
     assert p_town_bg <= 0.05  # against the smooth background the town stands out
     assert p_town_pop > 0.05 and p_town_pop > 3 * p_town_bg  # population explains it
     assert p_open_bg <= 0.05 and p_open_pop <= 0.05  # open country stays a hotspot
+
+
+def test_every_census_belongs_to_one_era():
+    """A census that straddled 1996 would put tracks of both eras in one generator
+    density, and the era split of every density would be broken."""
+    for year in range(1940, 2035):
+        k = int(tracks._census_index(year))
+        assert tracks.CENSUS_ERA[k] == int(year >= tracks.MODERN_START), year
+    got = {y: tracks.CENSUS_YEARS[int(tracks._census_index(y))] for y in (1955, 1956, 1995, 1996)}
+    assert got == {1955: 1950, 1956: 1960, 1995: 1990, 1996: 2000}
+    assert tracks.CENSUS_YEARS[int(tracks._census_index(2026))] == 2020  # the latest stands in
+
+
+def test_beta_is_fitted_against_each_tracks_own_census():
+    """A track of census k was drawn from lam exp(b z_k), so the likelihood has to
+    score it against z_k. Scored against one map for every track -- what the detector
+    did while 2020 stood in for every year -- the same tracks give a beta a third the
+    size, because two thirds of them came from people who were somewhere else."""
+    rng = np.random.default_rng(5)
+    n_cells, b_true = 3000, 0.8
+    lam = np.full(n_cells, 1.0 / n_cells)
+    zt = rng.normal(0.0, 1.0, (3, n_cells))
+    n_per = np.array([1500, 1500, 1500])
+    cells = []
+    for k, n in enumerate(n_per):
+        w = lam * np.exp(b_true * zt[k])
+        cells.append(rng.choice(n_cells, size=int(n), p=w / w.sum()))
+    z_own = np.concatenate([zt[k, c] for k, c in enumerate(cells)])
+    assert abs(tracks._fit_beta(lam, zt, z_own, n_per) - b_true) < 0.1
+    z_last = zt[2, np.concatenate(cells)]
+    assert tracks._fit_beta(lam, zt, z_last, np.array([0, 0, 4500])) < 0.5
+
+
+def test_a_county_missing_from_a_census_takes_its_states_ratio(tmp_path):
+    """Virginia Beach has 2020 tracts and no 1950 count: its people were counted in
+    Princess Anne County, which has a 1950 count and no 2020 tracts. The state's
+    ratio is the scale that covers both, so that is what such a county takes."""
+    con = store.connect(tmp_path)
+    con.executemany(
+        "INSERT INTO tract_population VALUES (2020, ?, ?, 35.0, -94.0)",
+        [("05001000100", 1000), ("05003000100", 3000), ("05005000100", 4000)],
+    )
+    con.executemany(
+        "INSERT INTO county_population VALUES (?, ?, ?)",
+        [(1950, "05001", 500), (1950, "05003", 3000), (1950, "05777", 2500)]
+        + [(2020, f, p) for f, p in (("05001", 1000), ("05003", 3000), ("05005", 4000))],
+    )
+    scale, own = tracks._county_scale(con, 2020, ["05001", "05003", "05005"])
+    k50, k60, k20 = (tracks.CENSUS_YEARS.index(y) for y in (1950, 1960, 2020))
+    assert list(scale[:, k50]) == [0.5, 1.0, (500 + 3000 + 2500) / 8000]
+    assert list(own[:, k50]) == [True, True, False]
+    assert (scale[:, k20] == 1.0).all() and own[:, k20].all()  # the tract map itself
+    # a census with no counts loaded at all: the tract year stands in, and says so
+    assert (scale[:, k60] == 1.0).all() and not own[:, k60].any()
+
+
+def _write_county_counts(con, ratio):
+    """county_population for every census: each county's 2020 tract total times
+    ratio(county, year)."""
+    now = con.execute(
+        "SELECT substr(geoid, 1, 5), sum(population) FROM tract_population "
+        "WHERE vintage = 2020 GROUP BY 1"
+    ).fetchall()
+    con.executemany(
+        "INSERT INTO county_population VALUES (?, ?, ?)",
+        [(y, f, int(round(p * ratio(f, y)))) for f, p in now for y in tracks.CENSUS_YEARS],
+    )
+
+
+def test_a_suburb_is_not_expected_to_draw_tornadoes_before_it_was_built(tmp_path):
+    """Each tornado is set against the people of its own decade. A suburb that was
+    open country until the 1990s must not be expected to have drawn a town's extra
+    ratings before 1996, which is what the 2020 map alone implied: once the county
+    counts are loaded its early expectation falls, its expectation from 1996 does
+    not move, and the background model, which never sees population, is identical."""
+    rng = np.random.default_rng(41)
+    sx, sy, sizes = _background_storms(rng)
+    rows = _tracks_from_storms(rng, sx, sy, sizes)
+    tx, ty, tp = (list(a) for a in _rural_tracts(rng))
+    geo = [f"05003{i:06d}" for i in range(len(tp))]
+    steady = [(-120, 0), (120, 10), (0, -130), (0, 120), (-40, 40), (40, -35)]
+    suburb = (30.0, -5.0)
+    for n, (x, y) in enumerate([*steady, suburb]):
+        for j in range(12):
+            tx.append(x + rng.normal(0, 1.5))
+            ty.append(y + rng.normal(0, 1.5))
+            tp.append(4000)
+            geo.append(f"05001{j:06d}" if (x, y) == suburb else f"05005{n:03d}{j:03d}")
+        if (x, y) == suburb:  # it draws a town's ratings only once it is there
+            rows += _planted_in_era(rng, x, y, 6, 4.0, 1996, 2025)
+        else:
+            rows += _planted(rng, x, y, 12, 4.0)
+    con = _write_store(tmp_path, rows, tracts=(tx, ty, tp, geo))
+
+    def at_suburb():
+        prob = tracks._build_problem(con, _Sel(), margin_km=MARGIN)
+        tr = prob.tr
+        ax, ay = tracks._snap(tr, prob.storms, prob.frame, tr.ax, tr.ay)
+        fit = tracks._fit(prob, ax, ay, 60.0)
+        c = int(np.argmin(np.hypot(prob.cx - suburb[0], prob.cy - suburb[1])))
+        e = {m: fit.expect[m][c, 2] for m in fit.expect}  # within 10 km
+        # F1/EF1 and up: the whole record less 1996 onward, and 1996 onward
+        split = {m: (float(v[1] - v[4]), float(v[4])) for m, v in e.items()}
+        return split, prob.tracts["own_share"]
+
+    before, share_before = at_suburb()
+    _write_county_counts(con, lambda f, y: 0.05 if f == "05001" and y < 1996 else 1.0)
+    after, share_after = at_suburb()
+    assert after["bg"] == before["bg"]
+    assert after["pop"][1] == pytest.approx(before["pop"][1], rel=1e-9)
+    assert after["pop"][0] < 0.8 * before["pop"][0], (before, after)
+    # with no counts loaded the 2020 map stood in for every census, and said so
+    assert list(share_before) == [0.0] * 7 + [1.0]
+    assert list(share_after) == [1.0] * 8
 
 
 # ------------------------------------------------------------------ era split

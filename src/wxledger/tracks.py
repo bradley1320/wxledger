@@ -101,6 +101,13 @@ BLOCK_LINK_KM = 2.0 * R_MAX_KM
 CONVECTIVE_DAY_SHIFT_H = 6  # SPC's convective day runs 12Z-12Z, 06:00-06:00 CST
 POP_SCALE_KM = 5.0  # town scale for the population covariate
 POP_FLOOR_PER_KM2 = 10.0  # rural Arkansas is 10-20 people per square km
+# A track's population is the census nearest its year, a year ending in 5 going to the
+# earlier one: 1995 takes 1990 and 1996 takes 2000, so no census straddles MODERN_START
+# and every census belongs to one era (a test pins it). Each census is the latest tract
+# map with every county scaled to its own count that year; see _population.
+CENSUS_YEARS = tuple(range(1950, 2021, 10))
+CENSUS_ERA = np.array([int(y >= MODERN_START) for y in CENSUS_YEARS], dtype=np.int64)
+N_DENS = 3 * len(CENSUS_YEARS)  # generator densities: census times rating level
 # Background and population coefficient, fitted alternately. Four is well past
 # convergence: on the real Van Buren selection every beta moves under 1e-4 from
 # the third round to the fortieth (measured 2026-09-24), and a test pins it.
@@ -209,30 +216,42 @@ sits on, so the detector stops claiming it can. Every finding lists `rungs_teste
 `rungs_dropped_km`. Neither Van Buren nor Arkansas drops a rung: both cross-validate to 56.6 km, \
 which covers the whole ladder, so this changes nothing about what either reports -- the Van \
 Buren run is unchanged to the last digit (22 days within 10 km against 6.1 expected, p 0.003, \
-q 0.022; Sallisaw p 0.01, q 0.049; the named point p 0.003 and 0.099 under population).
+q 0.022; Sallisaw p 0.01, q 0.049; the named point p 0.003, and 0.10 under population).
 
 **The population term.** Rated tornadoes follow structures: a tornado has to damage something to \
-earn F1. So every finding is tested twice, once against the background alone and once against \
-the background times exp(beta z), where z is log(people per square km + 10) from 2020 census \
-tract centroids, smoothed at 5 km, minus its own regional average at the same bandwidth -- so \
-the term can only explain town-scale variation the background cannot hold. beta is fitted per \
-era and rating by conditional Poisson likelihood with the background as an offset, alternating \
+earn F1. So every finding is tested twice, once against the background alone and once against the \
+background times exp(beta z), where z is log(people per square km + 10) in the census nearest the \
+tornado's year, smoothed at 5 km, minus its own regional average at the same bandwidth -- so the \
+term can only explain town-scale variation the background cannot hold. The censuses run from 1950 \
+to 2020, and a year ending in 5 takes the earlier one, so 1995 is set against 1990 and 1996 \
+against 2000 and no census straddles the era split. Tracts reach back only to 1990, so each census \
+is the 2020 tract map with every county scaled to its own count that year (Forstall's 1900-1990 \
+county table, then the 2000, 2010 and 2020 county files): a county's growth is followed, where \
+inside the county it went is not. A county with no count that year takes its state's ratio -- \
+created or re-coded since, which is Alaska, Puerto Rico, a dozen Virginia cities and four counties \
+elsewhere (Broomfield, Cibola, La Paz, Menominee), none of them in the Plains -- and every \
+finding's `population_county_share` gives, per census, the share of the region's people scaled by \
+their own county. Until 2026-09-25 the 2020 map stood in for every year, which set a 1955 tornado \
+against a suburb built in the 1990s. beta is fitted per era and rating by conditional Poisson \
+likelihood with the background as an offset, each track scored against its own census, alternating \
 with a background re-estimated from tracks weighted by exp(-beta z), so that background cannot \
 absorb the towns' own excess. Estimated once from all tracks instead, it did: it carried the \
-towns' excess smeared over the bandwidth into their rural surroundings, and on fields that \
-really follow population the population model's deficit test rejected at 7.0 percent [5.1, 9.6]. \
-For Van Buren beta is 0.48, 0.62 and 0.58 for F0, F1 and F2 and above before 1996 and 0.30, 0.32 \
-and 0.49 from 1996, so ten times the region's population density multiplies the *anchor \
-intensity* for F1/EF1+ by about four before 1996 and two after. A window's expected count moves \
-much less than that, and the difference matters when reading a finding: the term multiplies the \
-density at a storm's anchor, while a window's expectation integrates that density over every \
-anchor a track of that shape could reach from, so a town-scale bump is averaged away, and the \
-faster the longer the tracks. Measured on the real Van Buren selection: at Fort Smith, 28 times \
-the region's rural density, the F1/EF1+ anchor intensity rises 4.5-fold but the whole-record \
-window expectation rises 1.69-fold at 5 km and 1.23-fold at 28 km; at Sallisaw, 4 times rural, \
-the intensity rises 1.39-fold and the window expectation 1.03-fold at 5 km and 0.95-fold at 28. \
-So "it survives the population correction" means less at a small town than the beta suggests, \
-and every window carries both expectations so the reader can see the size of the correction it \
+towns' excess smeared over the bandwidth into their rural surroundings, and on fields that really \
+follow population the population model's deficit test rejected at 7.0 percent [5.1, 9.6]. For Van \
+Buren beta is 0.53, 0.71 and 0.67 for F0, F1 and F2 and above before 1996 and 0.32, 0.32 and 0.51 \
+from 1996 (0.48, 0.62, 0.58, 0.30, 0.32 and 0.49 against the 2020 map alone: set against the \
+people who were there, the old reports follow population more closely, not less), so ten times the \
+region's population density multiplies the *anchor intensity* for F1/EF1+ by about five before \
+1996 and two after. A window's expected count moves much less than that, and the difference \
+matters when reading a finding: the term multiplies the density at a storm's anchor, while a \
+window's expectation integrates that density over every anchor a track of that shape could reach \
+from, so a town-scale bump is averaged away, and the faster the longer the tracks. Measured on the \
+real Van Buren selection, the anchor intensity taken over every F1/EF1+ track of every era and \
+census: at Fort Smith, 28 times the region's rural density in 2020, it rises 3.6-fold but the \
+whole-record window expectation rises 1.79-fold at 5 km and 1.24-fold at 28 km; at Sallisaw, 4 \
+times rural, it rises 1.47-fold and the window expectation 1.06-fold at 5 km and 0.97-fold at 28. \
+So "it survives the population correction" means less at a small town than the beta suggests, and \
+every window carries both expectations so the reader can see the size of the correction it \
 actually got. Every tested window reports its expectation and p under both models, and \
 `depends_on_population` says plainly when it is significant under one and not the other.
 
@@ -298,7 +317,9 @@ expectation with p below 0.1.
 background: every real Van Buren storm block relocated from it, so the fields keep the real \
 shapes, years, ratings and outbreak structure. The detector then runs as run() does, backgrounds \
 refitted to each field, 99 relocations per field; every rejection is false. Rejection rates at \
-alpha 0.05 with Wilson 95 percent intervals, 500 fields each unless stated.
+alpha 0.05 with Wilson 95 percent intervals, 500 fields each unless stated. The population rows \
+were re-measured on 2026-09-25, when the population term took a census per decade; the background \
+rows came back identical to the last digit, as they must, since that model did not change.
 
 *Read the per-test rates below; do not read the "a title anywhere in the run" lines as evidence \
 of anything.* They were measured at 99 relocations, where the smallest p a run can report is \
@@ -316,59 +337,62 @@ family rate, so a vacuous run says so on its face.
 
 *At the chosen bandwidth, 56.6 km, 500 fields.* Against the regional background, excess 0.6 \
 percent [0.2, 1.8], deficit 4.8 percent [3.2, 7.0], the named point 4.6 percent [3.1, 6.8]; \
-against background and population, excess 0.8 percent [0.3, 2.0], deficit 4.6 percent [3.1, \
-6.8], the named point 5.4 percent [3.7, 7.7]. A title anywhere in the run: 0 of 500 [0.0, 0.8 \
-percent].
+against background and population, excess 1.2 percent [0.5, 2.6], deficit 3.8 percent [2.5, 5.9], \
+the named point 4.0 percent [2.6, 6.1]. A title anywhere in the run: 0 of 500 [0.0, 0.8 percent].
 
-*At half that bandwidth, 28.3 km, 500 fields.* Against the regional background, excess 0.0 \
-percent [0.0, 0.8], deficit 1.8 percent [0.9, 3.4], the named point 3.6 percent [2.3, 5.6]; \
-against background and population, excess 0.0 percent [0.0, 0.8], deficit 1.8 percent [0.9, \
-3.4], the named point 2.4 percent [1.4, 4.2]. A title anywhere in the run: 0 of 500 [0.0, 0.8 \
-percent]. These figures predate the rung rule and were measured with the whole ladder tested \
-against a 28 km background; under the rule a 28 km bandwidth tests only the four rungs up to 14 \
-km, which can only make them more conservative still.
+*At half that bandwidth, 28.3 km, 500 fields*, where the rung rule tests the four rungs up to 14 \
+km. Against the regional background, excess 0.0 percent [0.0, 0.8], deficit 3.2 percent [2.0, \
+5.1], the named point 3.2 percent [2.0, 5.1]; against background and population, excess 0.2 \
+percent [0.0, 1.1], deficit 2.8 percent [1.7, 4.6], the named point 3.6 percent [2.3, 5.6]. A \
+title anywhere in the run: 0 of 500 [0.0, 0.8 percent]. These replace figures measured before the \
+rung rule, with the whole ladder tested, which read 0.0, 1.8 and 3.6 against the background; this \
+paragraph said the rule could only make them more conservative, and the deficit test's rise from \
+1.8 to 3.2 percent shows that was asserted, not measured. Every rate is still under 0.05.
 
-*At double, 113.1 km, 500 fields.* Against the regional background, excess 7.0 percent [5.1, \
-9.6], deficit 11.8 percent [9.3, 14.9], the named point 5.4 percent [3.7, 7.7]; against \
-background and population, excess 6.2 percent [4.4, 8.7], deficit 10.8 percent [8.4, 13.8], the \
-named point 6.2 percent [4.4, 8.7]. A title anywhere in the run: 1 of 500 [0.0, 1.1 percent].
+*At double, 113.1 km, 500 fields.* Against the regional background, excess 7.0 percent [5.1, 9.6], \
+deficit 11.8 percent [9.3, 14.9], the named point 5.4 percent [3.7, 7.7]; against background and \
+population, excess 7.0 percent [5.1, 9.6], deficit 9.8 percent [7.5, 12.7], the named point 6.6 \
+percent [4.7, 9.1]. A title anywhere in the run: 1 of 500 [0.0, 1.1 percent].
 
-*On fields that really follow population* (the truth is the fitted population model, so towns \
-draw ratings the way Van Buren's do), 56.6 km, 500 fields. The population model's own tests are \
-its null here: excess 1.4 percent [0.7, 2.9], deficit 7.6 percent [5.6, 10.3], the named point \
-3.8 percent [2.5, 5.9]. The background-only tests are not, and what they do on these fields is \
-the reason the correction exists: excess 20.0 percent [16.7, 23.7], deficit 11.2 percent [8.7, \
-14.3], the named point 16.6 percent [13.6, 20.1]. A title anywhere in the run: 1 of 500 [0.0, \
-1.1 percent].
+*On fields that really follow population* (the truth is the fitted population model, so towns draw \
+ratings the way Van Buren's did in each decade), 56.6 km, 500 fields. The population model's own \
+tests are its null here: excess 1.2 percent [0.5, 2.6], deficit 5.2 percent [3.6, 7.5], the named \
+point 3.2 percent [2.0, 5.1]. The background-only tests are not, and what they do on these fields \
+is the reason the correction exists: excess 10.4 percent [8.0, 13.4], deficit 8.6 percent [6.5, \
+11.4], the named point 17.4 percent [14.3, 21.0]. A title anywhere in the run: 1 of 500 [0.0, 1.1 \
+percent]. With 2020's people standing in for every year the same rows read 1.4, 7.6 and 3.8 for \
+the population model and 20.0, 11.2 and 16.6 for the background alone; the truth is a different \
+field now, and the population deficit's move from 7.6 to 5.2 lies inside the overlap of the two \
+intervals, so it is not evidence that the census per decade fixed anything.
 
 *The machinery on its own terms*, 300 and 300 fields: with the background (and the population \
 coefficient with it) held at the truth rather than refitted, each field is exchangeable with its \
-own relocations, so only the p-value arithmetic is on trial. Background: excess 3.3 percent \
-[1.8, 6.0], deficit 7.0 percent [4.6, 10.5], the named point 5.7 percent [3.6, 8.9]. Background \
-and population: excess 3.3 percent [1.8, 6.0], deficit 5.3 percent [3.3, 8.5], the named point \
-5.3 percent [3.3, 8.5]. Every interval brackets 0.05.
+own relocations, so only the p-value arithmetic is on trial. Background: excess 3.3 percent [1.8, \
+6.0], deficit 7.0 percent [4.6, 10.5], the named point 5.7 percent [3.6, 8.9]. Background and \
+population: excess 2.7 percent [1.4, 5.2], deficit 5.7 percent [3.6, 8.9], the named point 5.7 \
+percent [3.6, 8.9]. Every interval brackets 0.05.
 
 Reproduce with, for example, `uv run python -c "import duckdb, json; from types import \
 SimpleNamespace as N; from wxledger import tracks; con = duckdb.connect('data/wxledger.duckdb', \
 read_only=True); con.execute('SET threads=4'); sel = N(counties='05033 05131 05047 05083 05127 \
-05143 40001 40021 40061 40079 40135'.split(), states=['AR', 'OK'], center=(35.451176, \
--94.354003), stations=[], notes=[], area=N(label='Van Buren, AR (50 mi)')); \
+05143 40001 40021 40061 40079 40135'.split(), states=['AR', 'OK'], center=(35.451176, -94.354003), \
+stations=[], notes=[], area=N(label='Van Buren, AR (50 mi)')); \
 print(json.dumps(tracks.calibrate(con, sel, n_draws=500, n_sim=99, truth='bg', \
-bandwidth_factor=1.0)))"`, with `bandwidth_factor` 0.5 or 2.0, `truth='pop'`, or `refit=False` \
-for the other rows. Each 500-field run takes about 42 minutes on one core; four ran at once.
+bandwidth_factor=1.0)))"`, with `bandwidth_factor` 0.5 or 2.0, `truth='pop'`, or `refit=False` for \
+the other rows. Each 500-field run takes about 71 minutes on one core with five running at once on \
+six cores.
 
 Read together. At the chosen bandwidth every test brackets 0.05 or sits below it, and the excess \
-tests sit well below it (0.6 and 0.8 percent, mean p 0.65): a background fitted to the same \
-tracks absorbs part of any window's own excess, most of it at the 28 km rung, where a 57 km \
-kernel keeps an eighth of its weight inside the window. Halving the bandwidth makes everything \
-more conservative -- a 28 km background soaks up exactly what the sweep is looking for, and the \
-excess test then rejects nothing in 500 fields, which is the deaf end of the trade. Doubling it \
-is anti-conservative, 7.0 percent for excesses and 11.8 for deficits, because a 113 km \
+tests sit well below it (0.6 and 1.2 percent, mean p 0.65): a background fitted to the same tracks \
+absorbs part of any window's own excess, most of it at the 28 km rung, where a 57 km kernel keeps \
+an eighth of its weight inside the window. Halving the bandwidth makes everything more \
+conservative -- a 28 km background soaks up exactly what the sweep is looking for, and the \
+background's excess test then rejects nothing in 500 fields, which is the deaf end of the trade. \
+Doubling it is anti-conservative, 7.0 percent for excesses and 11.8 for deficits, because a 113 km \
 background flattens the regional gradient and the troughs it leaves read as holes. That is what \
-the bandwidth decides, measured rather than asserted, and it is why a rung is tested only when \
-the bandwidth is at least twice its radius. Benjamini-Yekutieli over the six tests is what keeps \
-a whole run quiet: no field at the chosen bandwidth and one field in 500 at double produced a \
-title.
+the bandwidth decides, measured rather than asserted, and it is why a rung is tested only when the \
+bandwidth is at least twice its radius. Benjamini-Yekutieli over the six tests is what keeps a \
+whole run quiet: no field at the chosen bandwidth and one field in 500 at double produced a title.
 
 *Checked a second time by an independent generator.* The rates above come from relocating the \
 real storm blocks with the detector's own null, so a fault shared by the null and the harness \
@@ -415,13 +439,16 @@ is unchanged and is the honest answer to the question that started this: at 20 k
 see about three times its share before this record can show it, and "hit two or three more times \
 than usual" over a town-sized 5 km circle is not separable from chance at all.
 
-The gap between the machinery figures and the fitted ones is the price of fitting the \
-background, and the population coefficient with it, to the same tracks the test then scores, and \
-it is not symmetric. For excesses it is conservative: 3.3 percent held fixed against 0.6 fitted. \
-For the population model's deficits on fields that really follow population it runs the other \
-way: 5.3 percent held fixed against 7.6 fitted, about half again nominal, because beta is fitted \
-once to the observed tracks and the relocations do not refit it. A population-model hole is the \
-least-verified thing this detector reports.
+The gap between the machinery figures and the fitted ones is the price of fitting the background, \
+and the population coefficient with it, to the same tracks the test then scores, and it is not \
+symmetric. For excesses it is conservative: 3.3 percent held fixed against 0.6 fitted. For the \
+population model's deficits on fields that really follow population it ran the other way while \
+2020's people stood in for every year, 5.3 percent held fixed against 7.6 fitted, which was put \
+down to beta being fitted once to the observed tracks and never refitted in the relocations; with \
+a census per decade it reads 5.7 held fixed against 5.2 fitted. Both pairs sit inside overlapping \
+intervals, so the honest reading is that a population-model hole has not been shown to run hot at \
+the chosen bandwidth, not that it has been shown not to. With the mountain lean in Known limits, a \
+hole is still the least-verified thing this detector reports.
 
 **Power, measured.** A hotspot planted in the same fields: extra single-track storms (copies of \
 real F1/EF1+ tracks, each on its own day) with midpoints inside a disk around the least \
@@ -440,21 +467,22 @@ with the same selection:
 4]; 3.0 times (5 planted) 0 percent [0, 4]; 4.2 times (8 planted) 23 percent [16, 32]; 5.0 times \
 (10 planted) 56 percent [46, 65].
 
-The smallest planted hotspot found at least 80 percent of the time is three times the \
-background's storm days over a 20 km circle (40 extra storms where 20 were expected: found every \
-time; twice, 49 percent) and four times over a 10 km circle (21 extra where 6.9 were expected: \
-every time; three times, 61 percent). At the bottom rung it is blunt: within 5 km, where this \
-region expects 2.5 storm days in 76 years, five times that is found 56 percent of the time and \
-three times never. So "a tornado hit this spot two or three more times than usual" is not \
-something this record can separate from chance at town scale, and the conservative excess test \
-is paid for exactly there. The population model costs nothing in open country (63 percent and \
-100 at the same two cells). On a town -- 5 km NE of Van Buren, 48,537 people within 10 km -- \
-both models detect a planted excess at the same rate (three times: 36 percent against the \
-background, 35 with population; four times: 97 and 97), because the population term only \
-discounts what the rest of the region's towns justify: in a field where towns draw no extra \
-ratings, beta stays near zero. In a field where they do, it discounts hard (tests/test_tracks.py \
-plants eight such towns: the town window is p 0.0075 against the background and 0.97 with \
-population, while an open-country plant is 0.0025 under both).
+The smallest planted hotspot found at least 80 percent of the time is three times the background's \
+storm days over a 20 km circle (40 extra storms where 20 were expected: found every time; twice, \
+49 percent) and four times over a 10 km circle (21 extra where 6.9 were expected: every time; \
+three times, 61 percent). At the bottom rung it is blunt: within 5 km, where this region expects \
+2.5 storm days in 76 years, five times that is found 56 percent of the time and three times never. \
+So "a tornado hit this spot two or three more times than usual" is not something this record can \
+separate from chance at town scale, and the conservative excess test is paid for exactly there. \
+The population model costs nothing in open country (57 percent and 100 at the same two cells, \
+against 59 and 100 for the background in the same fields; re-measured on 2026-09-25 with a census \
+per decade). On a town -- 5 km NE of Van Buren, 48,537 people within 10 km -- both models detect a \
+planted excess at the same rate (three times: 36 percent against the background, 35 with \
+population; four times: 97 and 96), because the population term only discounts what the rest of \
+the region's towns justify: in a field where towns draw no extra ratings, beta stays near zero. In \
+a field where they do, it discounts hard (tests/test_tracks.py plants eight such towns: the town \
+window is p 0.0075 against the background and 0.97 with population, while an open-country plant is \
+0.0025 under both).
 
 **Runtime.** Measured with OMP, MKL, OpenBLAS and Polars capped at 4 threads and DuckDB at 4 \
 (numpy and scipy's FFT run on one core here, and the relocations are where the time goes): Van \
@@ -462,22 +490,25 @@ Buren, 11 counties, 3,919 tracks and 1,768 centres, 37 seconds; Arkansas, 75 cou
 tracks and 11,070 centres, 3 minutes 26 seconds. Both at the default 999 relocations per model.
 
 **Known limits.** Circles on a lattice, not county polygons. A track is a straight segment; a \
-curving path is measured to its chord. 2020 population stands in for every year from 1950. \
-F-scale ratings before about 1975 were assigned years later and run high, so the whole record \
-holds more F1-and-up tornadoes per year than modern rating would give it. Each era is tested \
-against its own era's background, which absorbs that wherever the old practice ran high evenly \
-across the region, so it reaches the count lines -- where the whole record sits beside the \
-years since 1996, and every such line says so -- and not, to first order, the p-values. The \
-storm-block link is a rule, not an observation: two separate storms on one day within about 60 \
-km become one block, which makes the test slightly more conservative, never less. The \
-cross-validation, the population fit and the background see the same data as the test, and none \
-of that is repeated inside the relocations. Calibration holds the bandwidth at the value \
-cross-validation chose on the real data rather than re-choosing it per field. The Van Buren \
-area's own tracks sit slightly below its 57 km background at the smallest radii (the Ouachita \
-and Boston Mountains are sparser than the smoothing carries), which leans the deficit tests \
-toward finding holes there, and the calibration's truth is smooth at that scale and cannot show \
-it. With the population model's deficit rate above, that is why a hole is the least-verified \
-thing here, and a mountain hole the least of it."""
+curving path is measured to its chord. Inside a county, people are placed where the 2020 tracts \
+put them: each census scales a county's 2020 tracts to that county's count, so a county's growth \
+reaches the population term but a move inside it does not: where a county's people left its farms \
+for its towns, the scaling puts too many of 1950's people in the towns. F-scale ratings before \
+about 1975 were assigned years later and run high, so the whole record holds more F1-and-up \
+tornadoes per year than modern rating would give it. Each era is tested against its own era's \
+background, which absorbs that wherever the old practice ran high evenly across the region, so it \
+reaches the count lines -- where the whole record sits beside the years since 1996, and every such \
+line says so -- and not, to first order, the p-values. The storm-block link is a rule, not an \
+observation: two separate storms on one day within about 60 km become one block, which makes the \
+test slightly more conservative, never less. The cross-validation, the population fit and the \
+background see the same data as the test, and none of that is repeated inside the relocations. \
+Calibration holds the bandwidth at the value cross-validation chose on the real data rather than \
+re-choosing it per field. The Van Buren area's own tracks sit slightly below its 57 km background \
+at the smallest radii (the Ouachita and Boston Mountains are sparser than the smoothing carries), \
+which leans the deficit tests toward finding holes there, and the calibration's truth is smooth at \
+that scale and cannot show it. That lean, and a population-model deficit rate that has not been \
+shown either way (above), are why a hole is the least-verified thing here, and a mountain hole the \
+least of it."""
 
 # ----------------------------------------------------------------- small helpers
 
@@ -787,6 +818,7 @@ class _Tracks:
     uy: np.ndarray
     inv_l2: np.ndarray
     day: np.ndarray  # convective day ordinal
+    census: np.ndarray  # index into CENSUS_YEARS: the census nearest the year
     block: np.ndarray  # storm block id
     n_blocks: int
     ox: np.ndarray  # anchor minus block centre
@@ -795,6 +827,7 @@ class _Tracks:
     block_levels: np.ndarray  # per block: (n_blocks, 3) member counts by rating level
     n_end_inconsistent: int = 0
     block_size: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    block_census: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
     @property
     def n(self) -> int:
@@ -826,6 +859,7 @@ _ARRAYS = (
     "uy",
     "inv_l2",
     "day",
+    "census",
 )
 
 
@@ -859,6 +893,12 @@ WHERE mag IS NOT NULL
   AND (slon + coalesce(elon, slon)) / 2 BETWEEN ? AND ?
 ORDER BY date, time, track_id
 """
+
+
+def _census_index(year: Any) -> np.ndarray:
+    """Index into CENSUS_YEARS of the census nearest each year (see CENSUS_YEARS)."""
+    c = (np.asarray(year, dtype=np.int64) + 4) // 10 * 10
+    return (np.clip(c, CENSUS_YEARS[0], CENSUS_YEARS[-1]) - CENSUS_YEARS[0]) // 10
 
 
 def _convective_day(d: dt.date, time: str | None) -> int:
@@ -918,6 +958,7 @@ def _load_tracks(con: duckdb.DuckDBPyConnection, frame: _Frame) -> _Tracks:
         uy=uy,
         inv_l2=np.where(l2 > 0, 1.0 / np.where(l2 > 0, l2, 1.0), 0.0),
         day=np.array([_convective_day(rows[k][3], rows[k][4]) for k in keep], dtype=np.int64),
+        census=_census_index(year),
         block=np.zeros(keep.size, dtype=np.int64),
         n_blocks=0,
         ox=np.zeros(keep.size),
@@ -974,6 +1015,7 @@ def _set_blocks(tr: _Tracks, labels: np.ndarray) -> None:
     first = np.full(nb, -1, dtype=np.int64)
     first[labels[::-1]] = np.arange(labels.size)[::-1]
     tr.block_era = tr.modern[first] if nb else np.zeros(0, dtype=np.int64)
+    tr.block_census = tr.census[first] if nb else np.zeros(0, dtype=np.int64)
     lv = np.zeros((nb, 3), dtype=np.int64)
     np.add.at(lv, (labels, tr.level), 1)
     tr.block_levels = lv
@@ -1105,11 +1147,69 @@ def _choose_bandwidth(
 # ------------------------------------------------------------------- population
 
 
+_SCALE_SQL = """
+WITH now AS (
+    SELECT substr(geoid, 1, 5) AS fips, sum(population) AS p
+    FROM tract_population WHERE vintage = $vintage GROUP BY 1
+),
+past AS (
+    SELECT year, county_fips AS fips, population AS p
+    FROM county_population WHERE list_contains($years, year)
+),
+st_now AS (SELECT substr(fips, 1, 2) AS st, sum(p) AS p FROM now GROUP BY 1),
+st_past AS (SELECT year, substr(fips, 1, 2) AS st, sum(p) AS p FROM past GROUP BY 1, 2)
+SELECT now.fips, y.year, past.p / nullif(now.p, 0), st_past.p / nullif(st_now.p, 0)
+FROM now
+CROSS JOIN (SELECT unnest($years) AS year) AS y
+LEFT JOIN past ON past.fips = now.fips AND past.year = y.year
+LEFT JOIN st_now ON st_now.st = substr(now.fips, 1, 2)
+LEFT JOIN st_past ON st_past.st = substr(now.fips, 1, 2) AND st_past.year = y.year
+"""
+
+
+def _county_scale(
+    con: duckdb.DuckDBPyConnection, vintage: int, fips: list[str]
+) -> tuple[np.ndarray, np.ndarray]:
+    """(scale, own), each (county, census): the factor that takes a county's `vintage`
+    tracts to each census in CENSUS_YEARS, and whether it is the county's own.
+
+    The factor is the county's count that census over its count in `vintage`. A county
+    with no count that census (created or re-coded since, Virginia Beach for one) takes
+    its state's ratio, the right scale for people who were then counted in the counties
+    it came from. With no county counts loaded at all, `vintage` stands in (factor 1).
+    """
+    k_of = {y: k for k, y in enumerate(CENSUS_YEARS)}
+    row = {f: i for i, f in enumerate(fips)}
+    scale = np.ones((len(fips), len(CENSUS_YEARS)))
+    own = np.zeros((len(fips), len(CENSUS_YEARS)), dtype=bool)
+    try:
+        got = con.execute(_SCALE_SQL, {"vintage": vintage, "years": list(CENSUS_YEARS)}).fetchall()
+    except duckdb.Error:  # an older store, opened read-only, has no county_population
+        got = []
+    for f, year, own_ratio, state_ratio in got:
+        i = row.get(f)
+        if i is None:
+            continue
+        if own_ratio is not None:
+            scale[i, k_of[year]] = own_ratio
+            own[i, k_of[year]] = True
+        elif state_ratio is not None:
+            scale[i, k_of[year]] = state_ratio
+    if vintage in k_of:  # the tract map itself needs no scaling
+        scale[:, k_of[vintage]] = 1.0
+        own[:, k_of[vintage]] = True
+    return scale, own
+
+
 def _population(
     con: duckdb.DuckDBPyConnection, frame: _Frame
 ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
-    """(log(people per square km + floor) on the lattice, smoothed at town scale, the
-    tract points themselves); (None, empty) when no tract populations are loaded."""
+    """(z, tracts). z is log(people per square km + floor) on the lattice, smoothed at
+    town scale, one map per census in CENSUS_YEARS: the latest tract map with every
+    county scaled to its count that census (_county_scale). tracts holds the tract
+    points, their latest populations, each census's factors, and per census the share
+    of the region's people scaled by their own county's count. (None, empty) when no
+    tract populations are loaded."""
     none: dict[str, np.ndarray] = {"x": np.zeros(0), "y": np.zeros(0), "pop": np.zeros(0)}
     la, lb, lo_a, lo_b = frame.bbox_latlon(pad_km=3.0 * POP_SCALE_KM)
     try:
@@ -1119,43 +1219,65 @@ def _population(
     if vintage is None:
         return None, none
     rows = con.execute(
-        "SELECT lat, lon, population FROM tract_population "
+        "SELECT substr(geoid, 1, 5), lat, lon, population FROM tract_population "
         "WHERE vintage = ? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
         [vintage, la, lb, lo_a, lo_b],
     ).fetchall()
     if not rows:
         return None, none
-    arr = np.array(rows, dtype=np.float64)
+    counties = sorted({r[0] for r in rows})
+    ci = {f: i for i, f in enumerate(counties)}
+    arr = np.array([r[1:] for r in rows], dtype=np.float64)
     x, y = frame.project(arr[:, 0], arr[:, 1])
-    people = _grid_counts(frame, x, y, arr[:, 2])
-    rho = _Smoother((frame.ny, frame.nx), POP_SCALE_KM / frame.g)(people) / (frame.g * frame.g)
-    return np.log(rho + POP_FLOOR_PER_KM2), {"x": x, "y": y, "pop": arr[:, 2]}
+    pop = arr[:, 2]
+    scale, own = _county_scale(con, int(vintage), counties)
+    rows_c = np.array([ci[r[0]] for r in rows], dtype=np.int64)
+    t_scale = scale[rows_c].T  # (census, tract)
+    share = (own[rows_c].T * pop).sum(axis=1) / max(float(pop.sum()), 1.0)
+    smooth = _Smoother((frame.ny, frame.nx), POP_SCALE_KM / frame.g)
+    z = np.stack(
+        [
+            np.log(
+                smooth(_grid_counts(frame, x, y, pop * t_scale[k])) / (frame.g * frame.g)
+                + POP_FLOOR_PER_KM2
+            )
+            for k in range(len(CENSUS_YEARS))
+        ]
+    )
+    return z, {"x": x, "y": y, "pop": pop, "scale": t_scale, "own_share": share}
 
 
 BETA_BOUND = 5.0
 
 
-def _fit_beta(lam: np.ndarray, zt: np.ndarray, z_obs: np.ndarray) -> float:
+def _fit_beta(lam: np.ndarray, zt: np.ndarray, z_obs: np.ndarray, n_per: np.ndarray) -> float:
     """Population coefficient by conditional Poisson likelihood, the background held as
-    an offset: maximise b * sum z_i - n log sum_s lam(s) exp(b z(s)).
+    an offset. zt is (census, cell) and a track of census k is drawn from lam(s) exp(b
+    zt_k(s)), so maximise b * sum z_i - sum_k n_k log sum_s lam(s) exp(b zt_k(s)), where
+    n_k counts the tracks of census k.
 
-    The likelihood is concave, so its score, sum z_i - n E_b[z], falls monotonically in
-    b and the root is bracketed and bisected. Plain Newton from 0 is not safe here: the
-    covariate is near zero across open country and spikes at towns, so the first step
-    overshoots and the iteration oscillates between the bounds (measured on a synthetic
-    field with eight towns: it returned -5 for the one rating the towns were planted in).
+    The likelihood is concave, so its score, sum z_i - sum_k n_k E_b,k[z], falls
+    monotonically in b and the root is bracketed and bisected. Plain Newton from 0 is not
+    safe here: the covariate is near zero across open country and spikes at towns, so the
+    first step overshoots and the iteration oscillates between the bounds (measured on a
+    synthetic field with eight towns: it returned -5 for the one rating the towns were
+    planted in).
     """
     n = z_obs.size
-    if n < 5 or float(np.ptp(zt)) <= 0:
+    use = np.nonzero(n_per)[0]
+    zu = zt[use]
+    if n < 5 or not use.size or float(np.ptp(zu, axis=1).max()) <= 0:
         return 0.0
+    nu = n_per[use].astype(np.float64)
     zsum = float(z_obs.sum())
-    zmax = float(np.abs(zt).max())
+    zmax = float(np.abs(zu).max())
 
     def score(b: float) -> float:
-        a = b * zt
-        w = lam * np.exp(a - a.max())
-        s = float(w.sum())
-        return zsum - n * (float((w * zt).sum()) / s if s > 0 else 0.0)
+        a = b * zu
+        w = lam[None, :] * np.exp(a - a.max(axis=1, keepdims=True))
+        s = w.sum(axis=1)
+        mean = np.where(s > 0, (w * zu).sum(axis=1) / np.where(s > 0, s, 1.0), 0.0)
+        return zsum - float((nu * mean).sum())
 
     lo, hi = -BETA_BOUND, BETA_BOUND
     if score(lo) <= 0:
@@ -1192,14 +1314,16 @@ class _Kernels:
 
 def _track_rows(tr: _Tracks) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(track, generator density, weight) rows. A block is placed by one of its members'
-    rating densities, chosen in proportion to the members of each rating."""
+    rating densities, chosen in proportion to the members of each rating. Densities are
+    per census and rating (N_DENS), so the population model can place a 1955 storm by
+    1950's people; the background model repeats its era's density for every census."""
     size = tr.block_levels.sum(axis=1).astype(np.float64)
     ts, ds, ws = [], [], []
     for lv in range(3):
         share = tr.block_levels[:, lv] / np.maximum(size, 1.0)
         t = np.nonzero(share[tr.block] > 0)[0]
         ts.append(t)
-        ds.append(tr.block_era[tr.block[t]] * 3 + lv)
+        ds.append(tr.block_census[tr.block[t]] * 3 + lv)
         ws.append(share[tr.block[t]])
     return np.concatenate(ts), np.concatenate(ds).astype(np.int64), np.concatenate(ws)
 
@@ -1287,7 +1411,8 @@ def _bilinear(grid: np.ndarray, fx: np.ndarray, fy: np.ndarray) -> np.ndarray:
 
 def _expected(frame: _Frame, conv: _Conv, dens: np.ndarray) -> np.ndarray:
     """Expected count per (centre, rung, category) under a generator whose block
-    anchors follow `dens` (6, ny, nx), each slice summing to 1 over the study region."""
+    anchors follow `dens` (N_DENS, ny, nx), census times rating level, each slice
+    summing to 1 over the study region."""
     from scipy import fft
 
     n_c = frame.n_lattice + frame.n_extra
@@ -1548,6 +1673,7 @@ def _build_storms(tr: _Tracks, g: float) -> _Storms:
         mem = order[bstart[bi] : bstart[bi] + tr.block_size[b]]
         mem_all.append(mem)
         era = int(tr.block_era[b])
+        census = int(tr.block_census[b])
         qx, qy = qx_all[mem], qy_all[mem]
         ux, uy, il = tr.ux[mem], tr.uy[mem], tr.inv_l2[mem]
         d0x = math.ceil((float(np.minimum(qx, qx + ux).min()) - R_MAX_KM) / g)
@@ -1586,7 +1712,7 @@ def _build_storms(tr: _Tracks, g: float) -> _Storms:
             for lvl in range(3):
                 if share[lvl] <= 0:
                     continue
-                pid = pair_index.setdefault((col, era * 3 + lvl), len(pair_index))
+                pid = pair_index.setdefault((col, census * 3 + lvl), len(pair_index))
                 k_pid.append(np.full(ok.size, pid, dtype=np.int64))
                 k_rung.append(rmin[ok])
                 k_ox.append(fx[ok])
@@ -1718,19 +1844,25 @@ def _snap(tr: _Tracks, st: _Storms, frame: _Frame, ax: np.ndarray, ay: np.ndarra
 @dataclass
 class _Gen:
     """Where the null puts block anchors: a cumulative distribution over study-region
-    cells per generator density, and each block's mix of member ratings."""
+    cells per generator density, each block's group (the density set it draws from),
+    and each block's mix of member ratings."""
 
     cum: list[np.ndarray]
     cell_x: np.ndarray
     cell_y: np.ndarray
-    block_era: np.ndarray
+    block_group: np.ndarray
     cum_pi: np.ndarray  # (n_blocks, 3) cumulative rating shares
 
 
-def _make_gen(frame: _Frame, dens: np.ndarray, tr: _Tracks) -> _Gen:
+def _make_gen(frame: _Frame, dens: np.ndarray, tr: _Tracks, group: np.ndarray) -> _Gen:
+    """`dens` holds three densities (one per rating level) for each group, and `group`
+    names each block's: its era for the background model, whose densities are per era,
+    and its census for the population model. Drawing the background per era keeps its
+    relocations the same random draws they were before the population term had a census
+    per decade, so the background model's p-values did not move by a digit."""
     jj, ii = np.nonzero(frame.w_mask)
     cum = []
-    for d in range(6):
+    for d in range(dens.shape[0]):
         c = np.cumsum(dens[d][jj, ii])
         cum.append(c / c[-1] if c.size and c[-1] > 0 else np.linspace(0, 1, max(c.size, 1)))
     size = tr.block_levels.sum(axis=1, keepdims=True).astype(np.float64)
@@ -1738,7 +1870,7 @@ def _make_gen(frame: _Frame, dens: np.ndarray, tr: _Tracks) -> _Gen:
         cum=cum,
         cell_x=frame.x0 + ii * frame.g,
         cell_y=frame.y0 + jj * frame.g,
-        block_era=tr.block_era,
+        block_group=group,
         cum_pi=np.cumsum(tr.block_levels / np.maximum(size, 1.0), axis=1),
     )
 
@@ -1752,10 +1884,10 @@ def _relocate(
     nb = tr.n_blocks
     u = rng.random(nb)
     lv = (u[:, None] >= gen.cum_pi[:, :2]).sum(axis=1)
-    d = gen.block_era * 3 + lv
+    d = gen.block_group * 3 + lv
     bx = np.empty(nb)
     by = np.empty(nb)
-    for k in range(6):
+    for k in range(len(gen.cum)):
         m = np.nonzero(d == k)[0]
         if not m.size:
             continue
@@ -1793,6 +1925,8 @@ def _fit(
     corrected. The population model multiplies each by exp(beta z~), where z~ is log
     population density minus its own regional average at the same bandwidth, so the
     population term can only explain town-scale variation the background cannot hold.
+    z~ is per census and a track takes its own census's, so a 1955 tornado is set
+    against 1950's people; beta stays one number per era and rating.
     """
     frame, tr, z = prob.frame, prob.tr, prob.z
     smooth = _Smoother((frame.ny, frame.nx), h / frame.g)
@@ -1811,21 +1945,37 @@ def _fit(
         if base.sum() <= 0:
             base = wm
         dens_bg[c] = base / base.sum()
+    # The generator draws the background per era and the population model per census;
+    # the expected-count kernels are keyed by census, so the background's era densities
+    # are repeated across each era's censuses for them.
     dens = {"bg": dens_bg}
+    groups = {"bg": tr.block_era}
+    by_census = {
+        "bg": dens_bg[np.repeat(CENSUS_ERA, 3) * 3 + np.tile(np.arange(3), CENSUS_ERA.size)]
+    }
     beta = None
     if "pop" in models and z is not None:
-        zt = np.where(frame.w_mask, z - smooth(z * wm) / np.maximum(edge, 1e-12), 0.0)
+        zt = np.stack(
+            [
+                np.where(frame.w_mask, zk - smooth(zk * wm) / np.maximum(edge, 1e-12), 0.0)
+                for zk in z
+            ]
+        )
         ci, cj = frame.cell_of(ax, ay)
         ci = np.clip(ci, 0, frame.nx - 1)
         cj = np.clip(cj, 0, frame.ny - 1)
         jj, ii = np.nonzero(frame.w_mask)
+        zt_cells = zt[:, jj, ii]
         beta = []
-        dens_pop = np.zeros_like(lam)
+        dens_pop = np.zeros((N_DENS, frame.ny, frame.nx))
         for c in range(6):
+            era, lv = divmod(c, 3)
             m = cat == c
             base, b = dens_bg[c], 0.0
             if m.any():
-                zi = zt[cj[m], ci[m]]
+                k_i = tr.census[m]
+                zi = zt[k_i, cj[m], ci[m]]
+                n_per = np.bincount(k_i, minlength=len(CENSUS_YEARS))
                 # The background of this model is the smooth part of lam / exp(b z), so
                 # it is re-estimated from tracks weighted by exp(-b z_i), alternating with
                 # b. Estimated once from all tracks instead, it absorbs the towns' excess
@@ -1833,22 +1983,25 @@ def _fit(
                 # measured on fields that really follow population, that put the deficit
                 # test at 7.0 percent [5.1, 9.6] against a nominal 5.
                 for _ in range(POP_ITER):
-                    b = _fit_beta(base[jj, ii], zt[jj, ii], zi)
+                    b = _fit_beta(base[jj, ii], zt_cells, zi, n_per)
                     g = _grid_counts(frame, ax[m], ay[m], np.exp(np.clip(-b * zi, -50, 50)))
                     adj = _intensity(frame, smooth, g, edge)
                     if adj.sum() <= 0:
                         break
                     base = adj / adj.sum()
             beta.append(b)
-            p = base * np.exp(np.clip(b * zt, -50, 50)) * wm
-            dens_pop[c] = p / p.sum()
+            for k in np.nonzero(CENSUS_ERA == era)[0]:
+                p = base * np.exp(np.clip(b * zt[k], -50, 50)) * wm
+                dens_pop[k * 3 + lv] = p / p.sum()
         dens["pop"] = dens_pop
+        groups["pop"] = tr.block_census
+        by_census["pop"] = dens_pop
     expect = {
-        m: _to_strata(_expected(frame, prob.conv, d[:, :, :]))
-        + _era_cols_to_strata(_expected(frame, prob.storms_conv, d))
-        for m, d in dens.items()
+        m: _to_strata(_expected(frame, prob.conv, by_census[m]))
+        + _era_cols_to_strata(_expected(frame, prob.storms_conv, by_census[m]))
+        for m in dens
     }
-    gen = {m: _make_gen(frame, d, tr) for m, d in dens.items()}
+    gen = {m: _make_gen(frame, d, tr, groups[m]) for m, d in dens.items()}
     return _Fit(h=h, dens=dens, beta=beta, expect=expect, gen=gen)
 
 
@@ -1904,7 +2057,7 @@ class _Problem:
     kern: _Kernels
     storms: _Storms  # the multi-track storms
     storms_conv: _Conv
-    z: np.ndarray | None
+    z: np.ndarray | None  # (census, ny, nx) log population density, see _population
     places: dict[str, Any]
     tracts: dict[str, np.ndarray]
     cx: np.ndarray  # every centre, lattice then county centroids, km
@@ -2232,6 +2385,17 @@ def _people_within(prob: _Problem, x: float, y: float, r: float) -> int | None:
     return int(t["pop"][np.hypot(t["x"] - x, t["y"] - y) <= r].sum())
 
 
+def _people_by_census(prob: _Problem, x: float, y: float, r: float) -> dict[str, int] | None:
+    """People within r at each census, as the population model saw them: the latest
+    tracts scaled county by county, so a place's growth inside its county is not in it."""
+    t = prob.tracts
+    if not t["pop"].size or "scale" not in t:
+        return None
+    near = np.hypot(t["x"] - x, t["y"] - y) <= r
+    per = (t["scale"][:, near] * t["pop"][near]).sum(axis=1)
+    return {str(y_): int(round(float(v))) for y_, v in zip(CENSUS_YEARS, per, strict=True)}
+
+
 def _track_rows_json(prob: _Problem, idx: np.ndarray, dist: np.ndarray) -> list[dict[str, Any]]:
     tr = prob.tr
     out = []
@@ -2309,6 +2473,7 @@ def _window_evidence(
         "tracks_within_exact": int(idx.size),
         "storm_days_within_exact": int(np.unique(tr.day[idx]).size),
         "people_within": _people_within(prob, x, y, rad),
+        "people_within_by_census": _people_by_census(prob, x, y, rad),
         "tracks": _track_rows_json(prob, idx, dist),
         "n_tracks_listed": int(min(idx.size, ID_SAMPLE)),
     }
@@ -2702,6 +2867,16 @@ def run(
             f"{LEVELS[c % 3]} {'1996+' if c >= 3 else 'pre-1996'}": _num(b, 3)
             for c, b in enumerate(res.fit.beta)
         },
+        # Per census, the share of the region's people scaled by their own county's
+        # count. 1 everywhere is the normal case; below 1, some counties took their
+        # state's ratio; 0 means no county counts were loaded and the tract year stood
+        # in for that census.
+        "population_county_share": None
+        if res.fit.beta is None or "own_share" not in prob.tracts
+        else {
+            str(y): _num(float(v), 3)
+            for y, v in zip(CENSUS_YEARS, prob.tracts["own_share"], strict=True)
+        },
         "n_sim": int(n_sim),
         "seed": int(seed),
         "grid_km": _num(frame.g, 3),
@@ -2860,7 +3035,17 @@ def _detail(row: _Row, ev: dict[str, Any], prob: _Problem, res: _Result) -> str:
         if v is not None:
             parts.append(f"At {f} the bandwidth the expectation is {v}.")
     if ev.get("people_within") is not None:
-        parts.append(f"{ev['people_within']:,} people (2020 census) live inside the window.")
+        then = (ev.get("people_within_by_census") or {}).get(str(CENSUS_YEARS[0]))
+        share = (ev.get("population_county_share") or {}).get(str(CENSUS_YEARS[0])) or 0.0
+        # Two figures: county scaling places 1950's people where 2020's live, so the
+        # number is an estimate and must not print as a count.
+        was = (
+            f", about {int(float(f'{then:.2g}')):,} in {CENSUS_YEARS[0]} by its counties' "
+            "census counts"
+            if then and share > 0
+            else ""
+        )
+        parts.append(f"{ev['people_within']:,} people (2020 census) live inside the window{was}.")
     h = ev.get("holdout_detail") or {}
     if h.get("status") in ("confirmed", "unconfirmed"):
         w = h["first_half_window"]
@@ -3095,7 +3280,7 @@ def _plant_point(prob: _Problem, where: str) -> int:
         ok = np.array([int(np.argmax(depth))])
     if prob.z is None:
         return int(ok[np.argmax(depth[ok])])
-    z = prob.z[f.aoi_j[ok], f.aoi_i[ok]]
+    z = prob.z[-1][f.aoi_j[ok], f.aoi_i[ok]]  # the latest census: people there now
     return int(ok[np.argmin(z) if where == "open" else np.argmax(z)])
 
 

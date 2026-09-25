@@ -193,8 +193,8 @@ CREATE TABLE IF NOT EXISTS tornado_tracks (
 -- Census tract populations at their population-weighted centroids. The
 -- tornado detector needs population because a tornado has to damage something
 -- to be rated F1 or above, so rated tracks follow structures as well as
--- weather. A snapshot per census: using 2020 for a 1950 tornado assumes towns
--- stay where they are, which is roughly but not exactly true.
+-- weather. A snapshot per census; the detector carries it back in time with
+-- county_population below.
 CREATE TABLE IF NOT EXISTS tract_population (
     vintage    INTEGER NOT NULL,    -- census year
     geoid      VARCHAR NOT NULL,    -- state + county + tract, 11 digits
@@ -202,6 +202,19 @@ CREATE TABLE IF NOT EXISTS tract_population (
     lat        DOUBLE  NOT NULL,
     lon        DOUBLE  NOT NULL,
     PRIMARY KEY (vintage, geoid)
+);
+
+-- Every county's decennial census count, 1900 to 2020. Tracts only reach back
+-- to 1990, so a 1955 tornado is set against the 2020 tract map with each county
+-- scaled to its own 1950 count: a county's growth is followed, where inside it
+-- the growth went is not. Keyed by the code the census used that year, except
+-- that a county renamed without a boundary change (Dade to Miami-Dade, Shannon
+-- to Oglala Lakota, Wade Hampton to Kusilvak) takes its 2020 code throughout.
+CREATE TABLE IF NOT EXISTS county_population (
+    year        INTEGER NOT NULL,   -- census year
+    county_fips VARCHAR NOT NULL,
+    population  INTEGER NOT NULL,
+    PRIMARY KEY (year, county_fips)
 );
 
 -- NOAA ERSST v5 monthly sea surface temperature, 2-degree grid, 1854 on. The

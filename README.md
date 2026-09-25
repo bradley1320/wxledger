@@ -30,6 +30,7 @@ The second half is not optional. A scanner that runs 500 tests finds 25 "signifi
 | GHCN-Daily (NCEI) | Daily station observations: temperature, precipitation, snow | 1880s |
 | Storm Events (NCEI) | Official log of tornado, hail, wind, flood, winter, heat events by county or zone | 1950 |
 | SPC reports | Tornado, hail, and wind reports with lat/lon | 1950 tornado, 1955 hail and wind |
+| Census (tract centroids, county counts) | Where people live, so a tornado rated for its damage is judged against what was there to damage | 1900 county, 2020 tract |
 | NWS warnings and Local Storm Reports (IEM) | Near-real-time feed; Storm Events publishes about 75 days behind | 2002 |
 
 ## Design

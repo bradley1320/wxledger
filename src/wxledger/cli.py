@@ -270,6 +270,9 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     p = population.ensure_population(con, args.data_dir, force=args.force)
     how = "already current" if p["skipped"] else "loaded"
     print(f"  tract population ({p['vintage']}): {p['rows_loaded']:,} {how}")
+    c = population.ensure_county_population(con, args.data_dir, force=args.force)
+    how = "already current" if c["skipped"] else "loaded"
+    print(f"  county population (1900-2020): {c['rows_loaded']:,} {how}")
     if getattr(args, "sst", None) is not None:
         from wxledger import ersst
 

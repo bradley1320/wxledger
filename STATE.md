@@ -393,6 +393,41 @@ believes it.*
   percentile. Barling, beside Fort Smith, carries a secondary window (49 days
   against 22.7).
 
+- 2026-09-25: **Each tornado is set against its own decade's people.** The
+  population term used the 2020 census for every year since 1950, so a 1955
+  tornado was judged against suburbs built in the 1990s. `county_population`
+  now holds every county's census count, 1900-2020: Forstall's 1900-1990 table
+  (census.gov removed it about 2020 with no replacement; fetched from the
+  Internet Archive's 2009 capture), then the 2000, 2010 and 2020 county files.
+  Every national total matches the census exactly, and 2020 matches the tract
+  map county by county. A track takes the census nearest its year (1995 takes
+  1990, 1996 takes 2000, so no census straddles the era split), and each
+  census is the 2020 tract map with every county scaled to its own count; a
+  county with no count that year takes its state's ratio (Alaska, Puerto Rico,
+  Virginia cities, four others; none in the Plains). The background model is
+  identical to the last digit on Van Buren and Arkansas and in every
+  background calibration row. The population model moved a little: the
+  pre-1996 betas rose (Van Buren F1 0.62 to 0.71), because the old reports
+  follow the people who were there more closely than today's. **Keo holds,
+  narrowly**: 52 days against 23.2 expected (23.4 on the 2020 map), and at
+  9,999 relocations p 0.0088 against 0.0112 on the 2020 map, q about 0.037.
+  The ledger's 999-relocation run happens to draw p 0.014, q 0.058, just over
+  the bar and within Monte Carlo error of 0.009 (see What's next). Scott
+  stays explained by population (p 0.92). Calibration re-measured on 2,300
+  fields and power on 400: at the chosen bandwidth every population-model rate
+  still brackets 0.05 or sits under it; on fields that really follow
+  population its deficit test reads 5.2 percent [3.6, 7.5] against 7.6 [5.6,
+  10.3] on the 2020 map, an overlap too wide to call a fix; doubling the
+  bandwidth is still anti-conservative for deficits (9.8 percent), as it was,
+  and a town plant is found at the same rate by both models (36 and 35
+  percent at three times). The half-bandwidth rows, measured under the rung rule
+  for the first time, showed that METHOD's claim that the rule could only make
+  them more conservative was asserted, not measured: the deficit test rose
+  from 1.8 to 3.2 percent, still under 0.05. METHOD's Fort Smith example
+  (4.5-fold) dated from the first build and could not be reproduced; it is
+  re-measured with its definition stated. Windows now also say about how many
+  people lived there in 1950. 586 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -461,13 +496,16 @@ q 0.05, all from scan; none survived review.*
   tornado must damage something to be rated.
 
 ## What's next
-1. **tracks: population that moves.** POP_ITER is tested and the rating caveat
-   is in the output (see What's done). Still open: the population term is a
-   2020 census snapshot applied back to 1950, which assumes towns stayed where
-   they are; decennial county population since 1950 would let it move, and
-   the Keo window, named only under that population model and only at the
-   bar, is the finding most exposed to it. tracks has been scanned for Van Buren
-   and Arkansas.
+1. **tracks: a title within Monte Carlo error of the bar.** Population now
+   moves by decade (see What's done), and it left Keo where it was: p 0.0088
+   at 9,999 relocations, q about 0.037, but p 0.014 and q 0.058 in the
+   ledger's 999-relocation run, so whether Keo is named at the shipped depth
+   depends on the seed. A test whose p lies within a few standard errors of
+   the title cut should be run deeper before it is named or dismissed; a
+   sequential Monte Carlo that stops on exceedances (Besag-Clifford) keeps
+   the p exact. Still open beside it: inside a county, people sit where the
+   2020 tracts put them, so a move from farms to towns is not followed; and
+   tracks has been scanned only for Van Buren and Arkansas.
 2. **Snow where no composite reaches the present.** Trends and storms are done
    (see What's done). Van Buren and Washington cannot build a snow composite
    ending in the latest year, because most stations' snow records stop covering
