@@ -80,7 +80,7 @@ from typing import Any
 import duckdb
 import numpy as np
 
-from wxledger.fdr import benjamini_hochberg
+from wxledger.fdr import benjamini_hochberg, best_case_floor_factor, floor_factor
 from wxledger.findings import Finding
 
 DETECTOR = "scan"
@@ -306,14 +306,18 @@ contrast of about twofold in a cluster the sweep can enclose", not as "nothing h
 the window sweep but not of running several scans. Each (family, stratum, direction) \
 is one test; all of them are returned, significant or not, so the caller's \
 Benjamini-Hochberg step sees the whole family, and the two directions on one stratum \
-count as the two tests they are. A title names a cluster only when the within-run q \
-is at or below 0.05; otherwise it reports the best window found and says plainly that \
-it is not distinguishable from chance. The Monte Carlo p has a floor of 1 / (n_sim + \
-1), so with `m` tests the best q anything can reach is m / (n_sim + 1): at the default \
-999 relabellings that stays under the title gate up to 50 tests, and past that the \
-floor, not the evidence, is what holds a title back. Every finding carries \
-`p_floor_q` and `p_floor_blocks_title` so this can never be silent -- it is exactly \
-the arithmetic that made a real seasonality finding unreachable for weeks.
+count as the two tests they are. A title names a cluster only when the within-run q is \
+at or below 0.05; otherwise it reports the best window found and says plainly that it \
+is not distinguishable from chance. The Monte Carlo p has a floor of 1 / (n_sim + 1). \
+Under Benjamini-Hochberg a lone cluster at that floor among `m` tests reaches q = m / \
+(n_sim + 1), which at the default 999 relabellings stays under the title gate up to 50 \
+tests; past that one strong cluster alone cannot be named, though several at the floor \
+together still can, down to q = 1 / (n_sim + 1). Every finding carries both, \
+`p_floor_q` (every test at the floor: whether anything could be named) and \
+`lone_floor_q` (one alone), with `p_floor_blocks_title` on the first, so neither can \
+be silent -- the lone-test arithmetic is what made a real seasonality finding \
+unreachable for weeks. This paragraph used to call m / (n_sim + 1) the best q anything \
+could reach, which is the lone case read as the family's.
 
 **Holdout.** For the purely spatial family the era is cut in half, the scan is re-run \
 on the first half alone, and its primary cluster -- chosen without ever seeing the \
@@ -1926,10 +1930,13 @@ def run(
         return _untestable_findings(untestable, area, baseline, block)
     ps = [float(r["clusters"][0].p_value or 1.0) for r in rows]
     qs = benjamini_hochberg(ps)
-    # The best q any of these tests can reach, given the Monte Carlo p floor. When
-    # it sits above the title gate no finding can ever be named however strong it
-    # is, and that has to be visible rather than inferred (see METHOD).
-    floor_q = len(rows) / (n_sim + 1.0)
+    # Two floors from the Monte Carlo p floor, as sweep and ocean publish them: every
+    # test at the floor together is the smallest q this family can reach, and above the
+    # title gate nothing can ever be named however strong it is; one test alone at the
+    # floor is what a lone real cluster reaches. Both have to be visible, not inferred.
+    p_floor = 1.0 / (n_sim + 1.0)
+    floor_q = p_floor * best_case_floor_factor(len(rows), "bh")
+    lone_q = p_floor * floor_factor(len(rows), "bh")
 
     findings: list[Finding] = []
     for r, p, q in zip(rows, ps, qs, strict=True):
@@ -2035,6 +2042,7 @@ def run(
                 "q_within_run": _pv(q),
                 "n_within_run": len(rows),
                 "p_floor_q": _pv(floor_q),
+                "lone_floor_q": _pv(lone_q),
                 "p_floor_blocks_title": bool(floor_q > TITLE_Q),
                 "names_cluster": bool(named),
             }

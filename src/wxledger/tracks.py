@@ -55,7 +55,7 @@ from typing import Any
 import duckdb
 import numpy as np
 
-from wxledger.fdr import adjust, by_constant
+from wxledger.fdr import adjust, best_case_floor_factor, by_constant, floor_factor
 from wxledger.findings import Finding
 
 DETECTOR = "tracks"
@@ -300,19 +300,19 @@ anti-conservative one.
 
 **Statistic and family.** For a window with c storm days where mu were expected, the Poisson log \
 likelihood ratio c log(c / mu) - (c - mu), counted as an excess where c > mu and as a deficit \
-where c < mu, only where mu is at least 2. Four sweep tests (excess and deficit, each against \
-the background and against background and population) and, when the selection names a point, two \
-tests at that point (the strongest of its 36 windows, either direction, against the same \
-statistic at the same point in every relocation): at most six. p = (1 + #{relocated maximum >= \
-observed}) / (n_sim + 1), 999 relocations by default. Deficits are their own tests with their \
-own maximum: a place that gets fewer tornadoes than its surroundings is an answer too. The \
-family is excesses and deficits together, negatively dependent, so `FDR = "by"` \
-(Benjamini-Yekutieli), and a title names a hotspot or a hole only at a within-run q of 0.05 or \
-less; otherwise it states the count and says it is not distinguishable. At 999 relocations the \
-best q six tests can reach is 0.015, so the p floor never blocks a title (`p_floor_q` says so on \
-every finding). Up to two secondary windows per sweep, the best sharing no ground with any \
-window already taken, are listed with their own p against the same maximum (conservative, as in \
-SaTScan) and are not separate tests.
+where c < mu, only where mu is at least 2. Four sweep tests (excess and deficit, each against the \
+background and against background and population) and, when the selection names a point, two tests \
+at that point (the strongest of its 36 windows, either direction, against the same statistic at \
+the same point in every relocation): at most six. p = (1 + #{relocated maximum >= observed}) / \
+(n_sim + 1), 999 relocations by default. Deficits are their own tests with their own maximum: a \
+place that gets fewer tornadoes than its surroundings is an answer too. The family is excesses and \
+deficits together, negatively dependent, so `FDR = "by"` (Benjamini-Yekutieli), and a title names \
+a hotspot or a hole only at a within-run q of 0.05 or less; otherwise it states the count and says \
+it is not distinguishable. At 999 relocations six tests reach q 0.0025 with every test at the \
+floor together and 0.015 for a lone window, so the p floor never blocks a title (`p_floor_q` and \
+`lone_floor_q` say so on every finding). Up to two secondary windows per sweep, the best sharing \
+no ground with any window already taken, are listed with their own p against the same maximum \
+(conservative, as in SaTScan) and are not separate tests.
 
 **The "hit here N times" line.** For sel.center and every county centroid, always, significant \
 or not: how many distinct tracks, and on how many separate days, passed within each radius of \
@@ -336,19 +336,24 @@ were re-measured on 2026-09-26 on the within-county maps (each census's own trac
 housing age before), as they had been the day before on the decade maps; both times the background \
 rows came back identical to the last digit, as they must, since that model did not change.
 
-*Read the per-test rates below; do not read the "a title anywhere in the run" lines as evidence \
-of anything.* They were measured at 99 relocations, where the smallest p a run can report is \
-0.01, and Benjamini-Yekutieli over six tests turns 0.01 into q = 0.147. A title needs q <= 0.05, \
-so in a six-test run at 99 relocations **a title is arithmetically impossible** and "0 of 500" \
-counts the arithmetic, not the detector. (The handful that do appear come from runs where a \
-direction found no window at all and the family shrank to two tests, where the floor is q = \
-0.03.) The detector ships at 999 relocations, where the floor is q = 0.015 and a title is \
-reachable; measured there on 300 independent-generator gradient fields with no hotspot -- all \
-300 producing a full six-test family, 12 seconds a field -- the run-level false-title rate is 1 \
-of 300, 0.33 percent [0.06, 1.9], and the per-test rates are excess 2.0 percent [1.2, 3.5], \
-deficit 3.2 [2.0, 4.9], named point 2.2 [1.3, 3.7]. Those are the family and per-test figures \
-that mean something. `calibrate()` now reports `title_reachable` and the q floor beside the \
-family rate, so a vacuous run says so on its face.
+*Read the per-test rates below, not the "a title anywhere in the run" lines.* Those were measured \
+at 99 relocations, where the smallest p a run can report is 0.01. Benjamini-Yekutieli over six \
+tests turns a lone 0.01 into q = 0.147, so one false window alone can never be titled there; a \
+title needs several tests near the floor together -- three at 0.01 (0.01 x 6 x 2.45 / 3 = 0.049), \
+or all six at 0.02 or less -- which happens only when both models and the named point all catch \
+one chance clump. So those lines count tests failing together, not one false window named. This \
+paragraph used to call a six-test title at 99 relocations arithmetically impossible, reading the \
+lone-test floor as the family's, and put the few that appeared down to families that shrank to two \
+tests; a calibration family never shrinks (a direction with no window enters as p 1), and the \
+titles are the correlated case. The detector ships at 999 relocations, where a lone window reaches \
+q = 0.015 and a title is reachable; measured there on 300 independent-generator gradient fields \
+with no hotspot -- all 300 producing a full six-test family, 12 seconds a field -- the run-level \
+false-title rate is 1 of 300, 0.33 percent [0.06, 1.9], and the per-test rates are excess 2.0 \
+percent [1.2, 3.5], deficit 3.2 [2.0, 4.9], named point 2.2 [1.3, 3.7]. Those are the family and \
+per-test figures that mean something. `calibrate()` reports both floors beside the family rate -- \
+every test at the floor (`q_floor`, which decides `title_reachable`) and one alone \
+(`lone_q_floor`) -- so a vacuous run, or one that can title only on several tests together, says \
+so on its face.
 
 *At the chosen bandwidth, 56.6 km, 500 fields.* Against the regional background, excess 0.6 \
 percent [0.2, 1.8], deficit 4.8 percent [3.2, 7.0], the named point 4.6 percent [3.1, 6.8]; \
@@ -2811,7 +2816,12 @@ def run(
     p_cut = max((r.p for r, n in zip(rows, named, strict=True) if n), default=None)
     if p_cut is None:
         p_cut = TITLE_Q / (m_tests * by_constant(m_tests))
-    floor_q = adjust([1.0 / (n_sim + 1.0)] * 1 + [1.0] * (m_tests - 1), FDR)[0]
+    # Two floors, as sweep and ocean publish them: every test at the Monte Carlo floor
+    # together is the smallest q this family can reach, so it says whether any window
+    # could be titled; one test alone at the floor says whether a lone real one could.
+    p_floor = 1.0 / (n_sim + 1.0)
+    floor_q = p_floor * best_case_floor_factor(m_tests, FDR)
+    lone_q = p_floor * floor_factor(m_tests, FDR)
     run_ev = {
         "bandwidth_km": _num(h, 1),
         "bandwidth_cv": cv,
@@ -2860,6 +2870,7 @@ def run(
         "fdr": FDR,
         "n_within_run": m_tests,
         "p_floor_q": _pv(floor_q),
+        "lone_floor_q": _pv(lone_q),
         "p_floor_blocks_title": bool(floor_q > TITLE_Q),
     }
     findings: list[Finding] = []
@@ -3328,23 +3339,40 @@ def _calibrate_problem(
         "tests": {k: _rate(v, alpha) for k, v in tallies.items()},
     }
     lo, hi = wilson(any_named, n_draws)
-    # A family rate is only evidence when the p floor lets a title through at all. With
-    # n_sim relocations the smallest p is 1 / (n_sim + 1), and BY over m tests turns that
-    # into a q floor; where that floor is above 0.05 the "0 of 500" below counts the
-    # arithmetic, not the detector. At 99 relocations and six tests it is q = 0.147.
+    # A family rate is evidence only when the Monte Carlo floor lets a title through. With
+    # n_sim relocations the smallest p is 1 / (n_sim + 1), and two floors follow from it:
+    # every test there together is the smallest q the family can reach (whether a title
+    # is possible at all), and one test there alone the q a lone window reaches. At 99
+    # relocations over six tests they are 0.0245 and 0.147: a title is reachable, but only
+    # when several tests sit at the floor together, so the family line then counts tests
+    # failing together, not one false window named.
     n_tests = len(tallies)
-    q_floor = float(adjust([1.0 / (n_sim + 1.0)] + [1.0] * max(n_tests - 1, 0), FDR)[0])
+    p_floor = 1.0 / (n_sim + 1.0)
+    q_floor = p_floor * best_case_floor_factor(max(n_tests, 1), FDR)
+    lone_q = p_floor * floor_factor(max(n_tests, 1), FDR)
+    note = None
+    if q_floor > TITLE_Q:
+        note = (
+            f"vacuous: at n_sim={n_sim} over {n_tests} tests even every test at the floor "
+            f"reaches only q {q_floor:.3f}, above the {TITLE_Q} title gate, so no field "
+            "could be titled"
+        )
+    elif lone_q > TITLE_Q:
+        note = (
+            f"at n_sim={n_sim} a lone window reaches only q {lone_q:.3f}, so a title here "
+            "needs several tests at the floor together: this counts tests failing together, "
+            "not one false window named"
+        )
     out["family_any_named"] = {
         "rejections": any_named,
         "rate": _num(any_named / n_draws, 4),
         "wilson_95": [_num(lo, 4), _num(hi, 4)],
         "n_tests": n_tests,
         "q_floor": _pv(q_floor),
+        "lone_q_floor": _pv(lone_q),
         "title_reachable": bool(q_floor <= TITLE_Q),
-        "note": None
-        if q_floor <= TITLE_Q
-        else f"vacuous: at n_sim={n_sim} over {n_tests} tests the best reachable q is "
-        f"{q_floor:.3f}, above the {TITLE_Q} title gate, so no field could be titled",
+        "lone_title_reachable": bool(lone_q <= TITLE_Q),
+        "note": note,
     }
     return out
 

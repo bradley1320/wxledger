@@ -464,6 +464,20 @@ believes it.*
   found at the same rate by both models (36 percent at three times). The
   background rows reproduced to the last digit again. 593 tests.
 
+- 2026-09-26: **tracks and scan quoted the lone-test floor as the family's.**
+  Reading the recalibration's "a title anywhere in the run" lines turned up
+  the trap CLAUDE.md names: tracks' METHOD called a six-test title at 99
+  relocations arithmetically impossible (it used the lone-test floor, q
+  0.147) and blamed the few titles that appeared on families shrinking to two
+  tests. A calibration family never shrinks; three tests at 0.01 together
+  (or all six at 0.02) reach q 0.049, and 4 of 500 pop-truth fields did.
+  `calibrate()` called 99-relocation runs vacuous for the same reason, and
+  scan's METHOD called m / (n_sim + 1) "the best q anything can reach". Both
+  now publish both floors, `p_floor_q` (every test at the floor, which gates
+  `p_floor_blocks_title` and `title_reachable`) and `lone_floor_q`, as sweep
+  and ocean already did. No published title changed: every real run's floors
+  were already under 0.05 either way. 593 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is

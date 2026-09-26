@@ -427,6 +427,7 @@ def test_run_returns_the_contract_and_json_native_evidence(tmp_path):
             "block",
             "n_free_blocks",
             "p_floor_q",
+            "lone_floor_q",
             "p_floor_blocks_title",
             "unit",
             "reporting_checks",
@@ -434,6 +435,10 @@ def test_run_returns_the_contract_and_json_native_evidence(tmp_path):
         ):
             assert key in ev, key
         assert ev["baseline"] == "reports"
+        # every test at the floor together, and one alone: 1 and m times the floor (BH)
+        floor = 1.0 / (ev["n_sim"] + 1.0)
+        assert ev["p_floor_q"] == pytest.approx(floor, rel=1e-3)
+        assert ev["lone_floor_q"] == pytest.approx(ev["n_within_run"] * floor, rel=1e-3)
         assert ev["family"] in scan.FAMILIES
     assert {f.evidence["family"] for f in tested} == set(scan.FAMILIES)
     assert {f.evidence["direction"] for f in tested} == {"high", "low"}

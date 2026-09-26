@@ -115,9 +115,9 @@ numbers and the story belong in STATE.md and the commit that found them.
 - **Two reachability figures, not one.** Rank-m (`fdr.best_case_floor_factor`,
   c(m) times the floor) says whether ANY finding could be named and gates
   titles; rank-1 (`floor_factor`, m times larger) says whether a LONE real link
-  could be. Never quote floor_factor as "the smallest reachable q"; sweep and
-  ocean publish both. A null that discards and redraws, never tops up, makes a
-  lone link nameable.
+  could be. Never quote floor_factor as "the smallest reachable q"; sweep,
+  ocean, scan and tracks publish both. A null that discards and redraws, never
+  tops up, makes a lone link nameable.
 - **A calibrated detector can be calibrated because it is deaf.** Measure power
   beside every null, and never let a builder self-certify either: motifs
   shipped both problems when its skeptic never ran.

@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 from wxledger import store, tracks
+from wxledger.fdr import by_constant
 
 KX = 111.32 * math.cos(math.radians(35.0))
 KY = 110.574
@@ -924,8 +925,25 @@ def test_calibration_and_power_run_end_to_end(tmp_path, background):
     # a family figure the Monte Carlo cannot reach must say so rather than read as a zero
     fam = cal["family_any_named"]
     assert fam["n_tests"] == 6 and fam["title_reachable"] is False
+    assert fam["lone_title_reachable"] is False and fam["lone_q_floor"] > fam["q_floor"]
     assert fam["q_floor"] > tracks.TITLE_Q and "vacuous" in fam["note"]
     assert fam["rejections"] == 0  # and it is a zero, which is exactly the trap
+    # At 99 relocations a lone window cannot be titled (q 0.147) but several tests at the
+    # floor together can (0.0245): the line is not vacuous, and it must not say it is.
+    mid = tracks._calibrate_problem(
+        prob,
+        n_draws=1,
+        n_sim=99,
+        truth="bg",
+        bandwidth_factor=1.0,
+        refit=False,
+        seed=1,
+        alpha=0.05,
+        h_star=60.0,
+    )["family_any_named"]
+    assert mid["title_reachable"] is True and mid["lone_title_reachable"] is False
+    assert mid["q_floor"] == pytest.approx(0.01 * by_constant(6), rel=1e-3)
+    assert "several tests" in mid["note"] and "vacuous" not in mid["note"]
     # with enough relocations the same harness can title, and then the figure is evidence
     deep = tracks._calibrate_problem(
         prob,
@@ -939,6 +957,7 @@ def test_calibration_and_power_run_end_to_end(tmp_path, background):
         h_star=60.0,
     )
     assert deep["family_any_named"]["title_reachable"] is True
+    assert deep["family_any_named"]["lone_title_reachable"] is True
     assert deep["family_any_named"]["note"] is None
     pw = tracks._power_problem(
         prob,
