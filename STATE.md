@@ -456,12 +456,13 @@ believes it.*
   Van Buren counterpart, were both made by the population shortcut. The
   background model is again identical to the last digit, so Scott and Van
   Buren's 22 days against 6.1 stand as they were: places hit and recorded
-  more. Recalibration was cut short: the machine ran out of memory with six
-  runs going and the four 500-field runs and both power runs were stopped,
-  so only the held-fixed machinery row is re-measured on the new maps (excess
-  6.0 percent [3.8, 9.3], deficit 4.3 [2.5, 7.3], named point 5.0 [3.0, 8.1],
-  all bracketing 0.05); METHOD says which rows are still the decade maps'.
-  593 tests.
+  more. Recalibrated on 2,300 fields and power on 400 (the first attempt was
+  stopped overnight when the machine ran short of memory; the runs themselves
+  hold about 450 MB each). At the chosen bandwidth the population model's
+  tests read 1.0, 4.4 and 4.0 percent; on fields that really follow
+  population 1.2, 5.0 and 4.4, the best-centred set yet; a town plant is
+  found at the same rate by both models (36 percent at three times). The
+  background rows reproduced to the last digit again. 593 tests.
 
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
@@ -531,13 +532,8 @@ q 0.05, all from scan; none survived review.*
   tornado must damage something to be rated.
 
 ## What's next
-1. **tracks: finish the recalibration, then the Monte Carlo edge.** METHOD's
-   population calibration rows are still the decade maps' except the held-fixed
-   machinery row: re-run `calibrate` (truth bg at bandwidth factor 1.0, 0.5 and
-   2.0, truth pop at 1.0) and `power` (town and open, both models) on the
-   within-county maps, at most three at once -- six at once ran the machine out
-   of memory beside other programs. Then the edge: Keo sat on the bar for a day
-   (p 0.014 at the shipped 999 relocations, 0.0088 at 9,999) before
+1. **tracks: a title within Monte Carlo error of the bar.** Keo sat on the bar
+   for a day (p 0.014 at the shipped 999 relocations, 0.0088 at 9,999) before
    within-county population moved it clearly off (see What's done), but nothing
    stops the next knife-edge window from being named or dismissed by its seed.
    A test whose p lies within a few standard errors of the title cut should be

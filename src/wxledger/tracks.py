@@ -332,11 +332,9 @@ background: every real Van Buren storm block relocated from it, so the fields ke
 shapes, years, ratings and outbreak structure. The detector then runs as run() does, backgrounds \
 refitted to each field, 99 relocations per field; every rejection is false. Rejection rates at \
 alpha 0.05 with Wilson 95 percent intervals, 500 fields each unless stated. The population rows \
-were re-measured on 2026-09-25, when the population term took a census per decade; the background \
-rows came back identical to the last digit, as they must, since that model did not change. Later \
-the same day the maps moved inside counties (each census's own tracts from 1990, housing age \
-before); on those maps only the held-fixed machinery row has been re-measured so far, and the \
-other population rows below are still the decade maps' figures.
+were re-measured on 2026-09-26 on the within-county maps (each census's own tracts from 1990, \
+housing age before), as they had been the day before on the decade maps; both times the background \
+rows came back identical to the last digit, as they must, since that model did not change.
 
 *Read the per-test rates below; do not read the "a title anywhere in the run" lines as evidence \
 of anything.* They were measured at 99 relocations, where the smallest p a run can report is \
@@ -354,13 +352,13 @@ family rate, so a vacuous run says so on its face.
 
 *At the chosen bandwidth, 56.6 km, 500 fields.* Against the regional background, excess 0.6 \
 percent [0.2, 1.8], deficit 4.8 percent [3.2, 7.0], the named point 4.6 percent [3.1, 6.8]; \
-against background and population, excess 1.2 percent [0.5, 2.6], deficit 3.8 percent [2.5, 5.9], \
+against background and population, excess 1.0 percent [0.4, 2.3], deficit 4.4 percent [2.9, 6.6], \
 the named point 4.0 percent [2.6, 6.1]. A title anywhere in the run: 0 of 500 [0.0, 0.8 percent].
 
 *At half that bandwidth, 28.3 km, 500 fields*, where the rung rule tests the four rungs up to 14 \
 km. Against the regional background, excess 0.0 percent [0.0, 0.8], deficit 3.2 percent [2.0, \
-5.1], the named point 3.2 percent [2.0, 5.1]; against background and population, excess 0.2 \
-percent [0.0, 1.1], deficit 2.8 percent [1.7, 4.6], the named point 3.6 percent [2.3, 5.6]. A \
+5.1], the named point 3.2 percent [2.0, 5.1]; against background and population, excess 0.0 \
+percent [0.0, 0.8], deficit 3.2 percent [2.0, 5.1], the named point 3.2 percent [2.0, 5.1]. A \
 title anywhere in the run: 0 of 500 [0.0, 0.8 percent]. These replace figures measured before the \
 rung rule, with the whole ladder tested, which read 0.0, 1.8 and 3.6 against the background; this \
 paragraph said the rule could only make them more conservative, and the deficit test's rise from \
@@ -368,27 +366,27 @@ paragraph said the rule could only make them more conservative, and the deficit 
 
 *At double, 113.1 km, 500 fields.* Against the regional background, excess 7.0 percent [5.1, 9.6], \
 deficit 11.8 percent [9.3, 14.9], the named point 5.4 percent [3.7, 7.7]; against background and \
-population, excess 7.0 percent [5.1, 9.6], deficit 9.8 percent [7.5, 12.7], the named point 6.6 \
-percent [4.7, 9.1]. A title anywhere in the run: 1 of 500 [0.0, 1.1 percent].
+population, excess 6.2 percent [4.4, 8.7], deficit 9.4 percent [7.1, 12.3], the named point 6.2 \
+percent [4.4, 8.7]. A title anywhere in the run: 1 of 500 [0.0, 1.1 percent].
 
 *On fields that really follow population* (the truth is the fitted population model, so towns draw \
 ratings the way Van Buren's did in each decade), 56.6 km, 500 fields. The population model's own \
-tests are its null here: excess 1.2 percent [0.5, 2.6], deficit 5.2 percent [3.6, 7.5], the named \
-point 3.2 percent [2.0, 5.1]. The background-only tests are not, and what they do on these fields \
-is the reason the correction exists: excess 10.4 percent [8.0, 13.4], deficit 8.6 percent [6.5, \
-11.4], the named point 17.4 percent [14.3, 21.0]. A title anywhere in the run: 1 of 500 [0.0, 1.1 \
-percent]. With 2020's people standing in for every year the same rows read 1.4, 7.6 and 3.8 for \
-the population model and 20.0, 11.2 and 16.6 for the background alone; the truth is a different \
-field now, and the population deficit's move from 7.6 to 5.2 lies inside the overlap of the two \
-intervals, so it is not evidence that the census per decade fixed anything.
+tests are its null here: excess 1.2 percent [0.5, 2.6], deficit 5.0 percent [3.4, 7.3], the named \
+point 4.4 percent [2.9, 6.6]. The background-only tests are not, and what they do on these fields \
+is the reason the correction exists: excess 7.2 percent [5.2, 9.8], deficit 8.2 percent [6.1, \
+10.9], the named point 16.6 percent [13.6, 20.1]. A title anywhere in the run: 4 of 500 [0.3, 2.0 \
+percent]; see above for what that line can and cannot show. With 2020's people standing in for \
+every year the same rows read 1.4, 7.6 and 3.8 for the population model and 20.0, 11.2 and 16.6 \
+for the background alone; the truth is a different field now, and the population deficit's move \
+from 7.6 to 5.0 lies inside the overlap of the two intervals, so it is not evidence that the newer \
+maps fixed anything.
 
 *The machinery on its own terms*, 300 and 300 fields: with the background (and the population \
 coefficient with it) held at the truth rather than refitted, each field is exchangeable with its \
 own relocations, so only the p-value arithmetic is on trial. Background: excess 3.3 percent [1.8, \
 6.0], deficit 7.0 percent [4.6, 10.5], the named point 5.7 percent [3.6, 8.9]. Background and \
-population, on the within-county maps: excess 6.0 percent [3.8, 9.3], deficit 4.3 percent [2.5, \
-7.3], the named point 5.0 percent [3.0, 8.1] (2.7, 5.7 and 5.7 on the decade maps). Every interval \
-brackets 0.05.
+population: excess 6.0 percent [3.8, 9.3], deficit 4.3 percent [2.5, 7.3], the named point 5.0 \
+percent [3.0, 8.1]. Every interval brackets 0.05.
 
 Reproduce with, for example, `uv run python -c "import duckdb, json; from types import \
 SimpleNamespace as N; from wxledger import tracks; con = duckdb.connect('data/wxledger.duckdb', \
@@ -397,20 +395,20 @@ read_only=True); con.execute('SET threads=4'); sel = N(counties='05033 05131 050
 stations=[], notes=[], area=N(label='Van Buren, AR (50 mi)')); \
 print(json.dumps(tracks.calibrate(con, sel, n_draws=500, n_sim=99, truth='bg', \
 bandwidth_factor=1.0)))"`, with `bandwidth_factor` 0.5 or 2.0, `truth='pop'`, or `refit=False` for \
-the other rows. Each 500-field run takes about 71 minutes on one core with five running at once on \
+the other rows. Each 500-field run takes about 70 minutes on one core with six running at once on \
 six cores.
 
 Read together. At the chosen bandwidth every test brackets 0.05 or sits below it, and the excess \
-tests sit well below it (0.6 and 1.2 percent, mean p 0.65): a background fitted to the same tracks \
+tests sit well below it (0.6 and 1.0 percent, mean p 0.65): a background fitted to the same tracks \
 absorbs part of any window's own excess, most of it at the 28 km rung, where a 57 km kernel keeps \
 an eighth of its weight inside the window. Halving the bandwidth makes everything more \
-conservative -- a 28 km background soaks up exactly what the sweep is looking for, and the \
-background's excess test then rejects nothing in 500 fields, which is the deaf end of the trade. \
-Doubling it is anti-conservative, 7.0 percent for excesses and 11.8 for deficits, because a 113 km \
-background flattens the regional gradient and the troughs it leaves read as holes. That is what \
-the bandwidth decides, measured rather than asserted, and it is why a rung is tested only when the \
-bandwidth is at least twice its radius. Benjamini-Yekutieli over the six tests is what keeps a \
-whole run quiet: no field at the chosen bandwidth and one field in 500 at double produced a title.
+conservative -- a 28 km background soaks up exactly what the sweep is looking for, and the excess \
+tests then reject nothing in 500 fields, which is the deaf end of the trade. Doubling it is \
+anti-conservative, 7.0 percent for excesses and 11.8 for deficits, because a 113 km background \
+flattens the regional gradient and the troughs it leaves read as holes. That is what the bandwidth \
+decides, measured rather than asserted, and it is why a rung is tested only when the bandwidth is \
+at least twice its radius. Benjamini-Yekutieli over the six tests is what keeps a whole run quiet: \
+no field at the chosen bandwidth and one field in 500 at double produced a title.
 
 *Checked a second time by an independent generator.* The rates above come from relocating the \
 real storm blocks with the detector's own null, so a fault shared by the null and the harness \
@@ -463,11 +461,11 @@ symmetric. For excesses it is conservative: 3.3 percent held fixed against 0.6 f
 population model's deficits on fields that really follow population it ran the other way while \
 2020's people stood in for every year, 5.3 percent held fixed against 7.6 fitted, which was put \
 down to beta being fitted once to the observed tracks and never refitted in the relocations; with \
-a census per decade it read 5.7 held fixed against 5.2 fitted, and on the within-county maps the \
-held-fixed rate is 4.3 percent [2.5, 7.3], the fitted one not yet re-measured. Both pairs sit \
-inside overlapping intervals, so the honest reading is that a population-model hole has not been \
-shown to run hot at the chosen bandwidth, not that it has been shown not to. With the mountain \
-lean in Known limits, a hole is still the least-verified thing this detector reports.
+a census per decade it read 5.7 held fixed against 5.2 fitted, and on the within-county maps 4.3 \
+held fixed against 5.0 fitted. Both pairs sit inside overlapping intervals, so the honest reading \
+is that a population-model hole has not been shown to run hot at the chosen bandwidth, not that it \
+has been shown not to. With the mountain lean in Known limits, a hole is still the least-verified \
+thing this detector reports.
 
 **Power, measured.** A hotspot planted in the same fields: extra single-track storms (copies of \
 real F1/EF1+ tracks, each on its own day) with midpoints inside a disk around the least \
@@ -493,11 +491,11 @@ three times, 61 percent). At the bottom rung it is blunt: within 5 km, where thi
 2.5 storm days in 76 years, five times that is found 56 percent of the time and three times never. \
 So "a tornado hit this spot two or three more times than usual" is not something this record can \
 separate from chance at town scale, and the conservative excess test is paid for exactly there. \
-The population model costs nothing in open country (57 percent and 100 at the same two cells, \
-against 59 and 100 for the background in the same fields; re-measured on 2026-09-25 with a census \
-per decade). On a town -- 5 km NE of Van Buren, 48,537 people within 10 km -- both models detect a \
-planted excess at the same rate (three times: 36 percent against the background, 35 with \
-population; four times: 97 and 96), because the population term only discounts what the rest of \
+The population model costs nothing in open country (60 percent and 100 at the same two cells, \
+against 59 and 100 for the background in the same fields; re-measured on 2026-09-26 on the \
+within-county maps). On a town -- 5 km NE of Van Buren, 48,537 people within 10 km -- both models \
+detect a planted excess at the same rate (three times: 36 percent against the background, 36 with \
+population; four times: 97 and 97), because the population term only discounts what the rest of \
 the region's towns justify: in a field where towns draw no extra ratings, beta stays near zero. In \
 a field where they do, it discounts hard (tests/test_tracks.py plants eight such towns: the town \
 window is p 0.0075 against the background and 0.97 with population, while an open-country plant is \
