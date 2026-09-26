@@ -190,11 +190,13 @@ CREATE TABLE IF NOT EXISTS tornado_tracks (
     fc        INTEGER               -- 1 where a -9 rating was later estimated
 );
 
--- Census tract populations at their population-weighted centroids. The
--- tornado detector needs population because a tornado has to damage something
--- to be rated F1 or above, so rated tracks follow structures as well as
--- weather. A snapshot per census; the detector carries it back in time with
--- county_population below.
+-- Census tract populations, one map per census from 1990, the first to cover
+-- the whole country with tracts. The tornado detector needs population because
+-- a tornado has to damage something to be rated F1 or above, so rated tracks
+-- follow structures as well as weather. 2000 on are population-weighted
+-- centroids; 1990's points are the tracts' internal points, which in a large
+-- rural tract can sit well away from where its people live. Each vintage keeps
+-- the geoid its census used.
 CREATE TABLE IF NOT EXISTS tract_population (
     vintage    INTEGER NOT NULL,    -- census year
     geoid      VARCHAR NOT NULL,    -- state + county + tract, 11 digits
@@ -204,17 +206,30 @@ CREATE TABLE IF NOT EXISTS tract_population (
     PRIMARY KEY (vintage, geoid)
 );
 
--- Every county's decennial census count, 1900 to 2020. Tracts only reach back
--- to 1990, so a 1955 tornado is set against the 2020 tract map with each county
--- scaled to its own 1950 count: a county's growth is followed, where inside it
--- the growth went is not. Keyed by the code the census used that year, except
--- that a county renamed without a boundary change (Dade to Miami-Dade, Shannon
--- to Oglala Lakota, Wade Hampton to Kusilvak) takes its 2020 code throughout.
+-- Every county's decennial census count, 1900 to 2020, for the decades before
+-- tracts: a 1955 tornado is set against the 1990 tract map with each county
+-- scaled to its own 1950 count, and tract_housing below moves people inside
+-- the county. Keyed by the code the census used that year, except that a
+-- county renamed without a boundary change (Dade to Miami-Dade, Shannon to
+-- Oglala Lakota, Wade Hampton to Kusilvak) takes its 2020 code throughout.
 CREATE TABLE IF NOT EXISTS county_population (
     year        INTEGER NOT NULL,   -- census year
     county_fips VARCHAR NOT NULL,
     population  INTEGER NOT NULL,
     PRIMARY KEY (year, county_fips)
+);
+
+-- Housing units standing in the ACS 5-year sample by the band of years they
+-- were built, per 2020 tract. A tract whose houses all went up after 1970 held
+-- few people in 1960; this is what moves a decade's people inside a county
+-- before tracts existed. Survivors only: a house pulled down before the survey
+-- is in no band, so old stock is undercounted where demolition was heavy.
+CREATE TABLE IF NOT EXISTS tract_housing (
+    acs_year   INTEGER NOT NULL,    -- last year of the 5-year sample
+    geoid      VARCHAR NOT NULL,    -- 2020 tract, 11 digits
+    built_to   INTEGER NOT NULL,    -- last year of the band; 1939 is '1939 or earlier'
+    units      INTEGER NOT NULL,
+    PRIMARY KEY (acs_year, geoid, built_to)
 );
 
 -- NOAA ERSST v5 monthly sea surface temperature, 2-degree grid, 1854 on. The

@@ -267,12 +267,18 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     t = spc.ensure_tracks(con, args.data_dir, force=args.force)
     how = "already current" if t["skipped"] else "loaded"
     print(f"  tornado tracks ({t['file']}): {t['rows_loaded']:,} {how}")
-    p = population.ensure_population(con, args.data_dir, force=args.force)
-    how = "already current" if p["skipped"] else "loaded"
-    print(f"  tract population ({p['vintage']}): {p['rows_loaded']:,} {how}")
+    # One tract map per census from 1990; 1990's comes in each state's summary file
+    # (830 MB in all, fetched once and kept in raw/census/1990).
+    for vintage in sorted(population.VINTAGES):
+        p = population.ensure_population(con, args.data_dir, vintage=vintage, force=args.force)
+        how = "already current" if p["skipped"] else "loaded"
+        print(f"  tract population ({vintage}): {p['rows_loaded']:,} {how}")
     c = population.ensure_county_population(con, args.data_dir, force=args.force)
     how = "already current" if c["skipped"] else "loaded"
     print(f"  county population (1900-2020): {c['rows_loaded']:,} {how}")
+    h = population.ensure_housing(con, args.data_dir, force=args.force)
+    how = "already current" if h["skipped"] else "loaded"
+    print(f"  housing age ({h['acs_year']} ACS): {h['tracts']:,} tracts {how}")
     if getattr(args, "sst", None) is not None:
         from wxledger import ersst
 

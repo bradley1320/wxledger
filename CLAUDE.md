@@ -124,6 +124,10 @@ numbers and the story belong in STATE.md and the commit that found them.
 - **A Monte Carlo p within its own error of the cut decides nothing.** At 999
   relocations a true p of 0.009 draws anywhere from about 0.005 to 0.016; run
   a knife-edge test deeper before naming or dismissing it (tracks' Keo).
+- **A county's growth is not everywhere in the county.** Scaling today's map
+  back by county counts emptied Keo's farmland because Lonoke's growth was
+  Cabot's, and made a hotspot. Use each census's own tracts, and housing age
+  before 1990 (`population.census_maps`).
 
 ### Ocean
 - **Two warming series always co-trend, and that is not a finding.** Detrend

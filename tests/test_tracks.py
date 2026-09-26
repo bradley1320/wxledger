@@ -638,29 +638,6 @@ def test_beta_is_fitted_against_each_tracks_own_census():
     assert tracks._fit_beta(lam, zt, z_last, np.array([0, 0, 4500])) < 0.5
 
 
-def test_a_county_missing_from_a_census_takes_its_states_ratio(tmp_path):
-    """Virginia Beach has 2020 tracts and no 1950 count: its people were counted in
-    Princess Anne County, which has a 1950 count and no 2020 tracts. The state's
-    ratio is the scale that covers both, so that is what such a county takes."""
-    con = store.connect(tmp_path)
-    con.executemany(
-        "INSERT INTO tract_population VALUES (2020, ?, ?, 35.0, -94.0)",
-        [("05001000100", 1000), ("05003000100", 3000), ("05005000100", 4000)],
-    )
-    con.executemany(
-        "INSERT INTO county_population VALUES (?, ?, ?)",
-        [(1950, "05001", 500), (1950, "05003", 3000), (1950, "05777", 2500)]
-        + [(2020, f, p) for f, p in (("05001", 1000), ("05003", 3000), ("05005", 4000))],
-    )
-    scale, own = tracks._county_scale(con, 2020, ["05001", "05003", "05005"])
-    k50, k60, k20 = (tracks.CENSUS_YEARS.index(y) for y in (1950, 1960, 2020))
-    assert list(scale[:, k50]) == [0.5, 1.0, (500 + 3000 + 2500) / 8000]
-    assert list(own[:, k50]) == [True, True, False]
-    assert (scale[:, k20] == 1.0).all() and own[:, k20].all()  # the tract map itself
-    # a census with no counts loaded at all: the tract year stands in, and says so
-    assert (scale[:, k60] == 1.0).all() and not own[:, k60].any()
-
-
 def _write_county_counts(con, ratio):
     """county_population for every census: each county's 2020 tract total times
     ratio(county, year)."""
@@ -1011,3 +988,34 @@ def test_every_count_line_warns_that_old_ratings_ran_high():
     line = tracks._f1_line({"F1/EF1+ all years": row, "F1/EF1+ 1996+": row})
     assert tracks.RATING_CAVEAT in line
     assert "before about 1975" in line and "overstates any decline" in line
+
+
+def test_the_backcast_check_scores_each_method_against_a_census_it_did_not_see(tmp_path):
+    """A town that doubled between 2010 and 2020 inside a county that did not grow
+    elsewhere: the 2020 map as it stands overstates the town in 2010, and scaling the
+    town's county to its 2010 count recovers it, so the check must rank them so."""
+    rng = np.random.default_rng(3)
+    tx, ty, tp = (list(a) for a in _rural_tracts(rng))
+    geo = [f"05003{i:06d}" for i in range(len(tp))]
+    town = [(30.0 + rng.normal(0, 1.5), -5.0 + rng.normal(0, 1.5)) for _ in range(12)]
+    for j, (x, y) in enumerate(town):
+        tx.append(x)
+        ty.append(y)
+        tp.append(4000)
+        geo.append(f"05001{j:06d}")
+    con = _write_store(tmp_path, [], tracts=(tx, ty, tp, geo))
+    lat, lon = _km_to_ll(np.asarray(tx), np.asarray(ty))
+    half = [int(p) // 2 if g.startswith("05001") else int(p) for p, g in zip(tp, geo, strict=True)]
+    con.executemany(
+        "INSERT INTO tract_population VALUES (2010, ?, ?, ?, ?)",
+        list(zip(geo, half, lat.tolist(), lon.tolist(), strict=True)),
+    )
+    _write_county_counts(con, lambda f, y: 0.5 if f == "05001" and y < 2020 else 1.0)
+    out = tracks.backcast_check(con, _Sel(), truths=(2010,), margin_km=MARGIN)
+    rows = out["truths"]["2010"]
+    assert set(rows) == {"as_is", "county", "housing"}
+    assert rows["county"]["all"]["rmse"] < rows["as_is"]["all"]["rmse"]
+    assert rows["county"]["changed"]["rmse"] < rows["as_is"]["changed"]["rmse"]
+    assert rows["county"]["all"]["rmse"] < 1e-6  # the town's county scaled exactly back
+    assert rows["housing"] == rows["county"]  # no housing loaded: the same map
+    json.dumps(out, allow_nan=False)

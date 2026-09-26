@@ -428,6 +428,41 @@ believes it.*
   re-measured with its definition stated. Windows now also say about how many
   people lived there in 1950. 586 tests.
 
+- 2026-09-25: **Inside the county too, and Keo falls away.** The decade maps
+  scaled the 2020 tract map county by county, so a county's growth moved
+  back in time but where inside it its people lived did not. Now every census
+  from 1990 is its own tract map: 1990 from each state's STF1A summary file
+  (62,113 tracts at internal points, 830 MB fetched once), 2000 and 2010 from
+  the centers-of-population files; every national total matches the census.
+  The decades before 1990 carry the 1990 map back: counties scaled to their
+  own counts, and inside each county a tract's share follows its 1990 people
+  times the share of the housing around it already standing (the 2017-2021
+  ACS's units by year built, `tract_housing`). Checked against censuses whose
+  tracts are known (`tracks.backcast_check`, Arkansas, backcast from 2020):
+  over the tenth of lattice centres that changed most, root mean square error
+  0.654 with housing age, 0.670 with county counts alone, 0.783 for the 2020
+  map as it stands at 1990 (0.426/0.440/0.508 at 2000, 0.378/0.383/0.396 at
+  2010). Housing age wins at every horizon but by 1-6 percent; the real maps
+  do most of the work. It moved exactly the finding the question was about.
+  County scaling had shrunk all of Lonoke County uniformly, but its growth
+  was Cabot's, so it emptied Keo's stable farm country: 5,870 people within
+  the window in 1950 and 9,201 in 1990, where the real 1990 tracts hold
+  13,024 and the backcast puts 15,487 in 1950. With those people back, Keo's
+  expected storm days rise from 23.2 to 24.1 (52 seen), and at 9,999
+  relocations p goes from 0.0088 to 0.023, q about 0.082: not named.
+  Sallisaw's population-model window goes the same way (17 days against 4.4,
+  p 0.020, q about 0.090; q 0.049 in the ledger two days ago). So the one
+  Arkansas place that looked hit more rather than only recorded more, and its
+  Van Buren counterpart, were both made by the population shortcut. The
+  background model is again identical to the last digit, so Scott and Van
+  Buren's 22 days against 6.1 stand as they were: places hit and recorded
+  more. Recalibration was cut short: the machine ran out of memory with six
+  runs going and the four 500-field runs and both power runs were stopped,
+  so only the held-fixed machinery row is re-measured on the new maps (excess
+  6.0 percent [3.8, 9.3], deficit 4.3 [2.5, 7.3], named point 5.0 [3.0, 8.1],
+  all bracketing 0.05); METHOD says which rows are still the decade maps'.
+  593 tests.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -496,16 +531,21 @@ q 0.05, all from scan; none survived review.*
   tornado must damage something to be rated.
 
 ## What's next
-1. **tracks: a title within Monte Carlo error of the bar.** Population now
-   moves by decade (see What's done), and it left Keo where it was: p 0.0088
-   at 9,999 relocations, q about 0.037, but p 0.014 and q 0.058 in the
-   ledger's 999-relocation run, so whether Keo is named at the shipped depth
-   depends on the seed. A test whose p lies within a few standard errors of
-   the title cut should be run deeper before it is named or dismissed; a
-   sequential Monte Carlo that stops on exceedances (Besag-Clifford) keeps
-   the p exact. Still open beside it: inside a county, people sit where the
-   2020 tracts put them, so a move from farms to towns is not followed; and
-   tracks has been scanned only for Van Buren and Arkansas.
+1. **tracks: finish the recalibration, then the Monte Carlo edge.** METHOD's
+   population calibration rows are still the decade maps' except the held-fixed
+   machinery row: re-run `calibrate` (truth bg at bandwidth factor 1.0, 0.5 and
+   2.0, truth pop at 1.0) and `power` (town and open, both models) on the
+   within-county maps, at most three at once -- six at once ran the machine out
+   of memory beside other programs. Then the edge: Keo sat on the bar for a day
+   (p 0.014 at the shipped 999 relocations, 0.0088 at 9,999) before
+   within-county population moved it clearly off (see What's done), but nothing
+   stops the next knife-edge window from being named or dismissed by its seed.
+   A test whose p lies within a few standard errors of the title cut should be
+   run deeper first; a sequential Monte Carlo that stops on exceedances
+   (Besag-Clifford) keeps the p exact. Also open: the decades before 1990 lean
+   on housing that survived to about 2019, so where old farmhouses were
+   abandoned or town cores cleared they place too few people; and tracks has
+   been scanned only for Van Buren and Arkansas.
 2. **Snow where no composite reaches the present.** Trends and storms are done
    (see What's done). Van Buren and Washington cannot build a snow composite
    ending in the latest year, because most stations' snow records stop covering

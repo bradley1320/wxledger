@@ -224,36 +224,50 @@ background times exp(beta z), where z is log(people per square km + 10) in the c
 tornado's year, smoothed at 5 km, minus its own regional average at the same bandwidth -- so the \
 term can only explain town-scale variation the background cannot hold. The censuses run from 1950 \
 to 2020, and a year ending in 5 takes the earlier one, so 1995 is set against 1990 and 1996 \
-against 2000 and no census straddles the era split. Tracts reach back only to 1990, so each census \
-is the 2020 tract map with every county scaled to its own count that year (Forstall's 1900-1990 \
-county table, then the 2000, 2010 and 2020 county files): a county's growth is followed, where \
-inside the county it went is not. A county with no count that year takes its state's ratio -- \
-created or re-coded since, which is Alaska, Puerto Rico, a dozen Virginia cities and four counties \
-elsewhere (Broomfield, Cibola, La Paz, Menominee), none of them in the Plains -- and every \
-finding's `population_county_share` gives, per census, the share of the region's people scaled by \
-their own county. Until 2026-09-25 the 2020 map stood in for every year, which set a 1955 tornado \
-against a suburb built in the 1990s. beta is fitted per era and rating by conditional Poisson \
-likelihood with the background as an offset, each track scored against its own census, alternating \
-with a background re-estimated from tracks weighted by exp(-beta z), so that background cannot \
-absorb the towns' own excess. Estimated once from all tracks instead, it did: it carried the \
-towns' excess smeared over the bandwidth into their rural surroundings, and on fields that really \
-follow population the population model's deficit test rejected at 7.0 percent [5.1, 9.6]. For Van \
-Buren beta is 0.53, 0.71 and 0.67 for F0, F1 and F2 and above before 1996 and 0.32, 0.32 and 0.51 \
-from 1996 (0.48, 0.62, 0.58, 0.30, 0.32 and 0.49 against the 2020 map alone: set against the \
-people who were there, the old reports follow population more closely, not less), so ten times the \
-region's population density multiplies the *anchor intensity* for F1/EF1+ by about five before \
-1996 and two after. A window's expected count moves much less than that, and the difference \
-matters when reading a finding: the term multiplies the density at a storm's anchor, while a \
-window's expectation integrates that density over every anchor a track of that shape could reach \
-from, so a town-scale bump is averaged away, and the faster the longer the tracks. Measured on the \
-real Van Buren selection, the anchor intensity taken over every F1/EF1+ track of every era and \
-census: at Fort Smith, 28 times the region's rural density in 2020, it rises 3.6-fold but the \
-whole-record window expectation rises 1.79-fold at 5 km and 1.24-fold at 28 km; at Sallisaw, 4 \
-times rural, it rises 1.47-fold and the window expectation 1.06-fold at 5 km and 0.97-fold at 28. \
-So "it survives the population correction" means less at a small town than the beta suggests, and \
-every window carries both expectations so the reader can see the size of the correction it \
-actually got. Every tested window reports its expectation and p under both models, and \
-`depends_on_population` says plainly when it is significant under one and not the other.
+against 2000 and no census straddles the era split. From 1990, the first census to put the whole \
+country in tracts, each census is its own tract map: 1990's tracts at the internal points of its \
+STF1A summary files, 2000's onward at population-weighted centroids. Before 1990 there is no map, \
+so 1990's is carried back: each county is scaled to its own count that year (Forstall's 1900-1990 \
+county table), and inside the county each 1990 tract's share follows its 1990 population times the \
+share of the housing around it that was already standing, from the 2017-2021 ACS count of units by \
+year built in the 2020 tracts within a few km -- a tract whose houses all went up after 1970 held \
+few people in 1960. A county with no count that year takes its state's ratio -- created or \
+re-coded since, which is Alaska, Puerto Rico, a dozen Virginia cities and four counties elsewhere \
+(Broomfield, Cibola, La Paz, Menominee), none of them in the Plains. Every finding carries \
+`population_census_method`, how each census's map was built, and `population_county_share`, the \
+share of the region's people scaled by their own county's count. Until 2026-09-25 the 2020 map \
+stood in for every year, as it stood and then scaled county by county. *Checked against the \
+censuses whose tracts are known* (`tracks.backcast_check`): built from the 2020 tracts as if 1990, \
+2000 and 2010 had none, and compared with their real tracts on the covariate itself over \
+Arkansas's 10,995 lattice centres, the root mean square error over the tenth of centres that \
+changed most is 0.654 with housing age, 0.670 with county counts alone and 0.783 for the 2020 map \
+as it stands at 1990; 0.426, 0.440 and 0.508 at 2000; 0.378, 0.383 and 0.396 at 2010 (Van Buren, \
+1990: 0.634, 0.676 and 0.781). Housing age is the best of the three at every horizon, but only by \
+1 to 6 percent over county counts: most of what a backcast can recover is each county's own \
+growth, and the real tract maps are what remove the rest. So the censuses from 1990 carry no \
+backcast error at all, and the four before reach back 10 to 40 years from a real map. beta is \
+fitted per era and rating by conditional Poisson likelihood with the background as an offset, each \
+track scored against its own census, alternating with a background re-estimated from tracks \
+weighted by exp(-beta z), so that background cannot absorb the towns' own excess. Estimated once \
+from all tracks instead, it did: it carried the towns' excess smeared over the bandwidth into \
+their rural surroundings, and on fields that really follow population the population model's \
+deficit test rejected at 7.0 percent [5.1, 9.6]. For Van Buren beta is 0.46, 0.69 and 0.62 for F0, \
+F1 and F2 and above before 1996 and 0.31, 0.31 and 0.51 from 1996 (0.48, 0.62, 0.58, 0.30, 0.32 \
+and 0.49 against the 2020 map alone: set against the people who were there, the old F1 and F2 \
+reports follow population more closely), so ten times the region's population density multiplies \
+the *anchor intensity* for F1/EF1+ by about five before 1996 and two after. A window's expected \
+count moves much less than that, and the difference matters when reading a finding: the term \
+multiplies the density at a storm's anchor, while a window's expectation integrates that density \
+over every anchor a track of that shape could reach from, so a town-scale bump is averaged away, \
+and the faster the longer the tracks. Measured on the real Van Buren selection, the anchor \
+intensity taken over every F1/EF1+ track of every era and census: at Fort Smith, 28 times the \
+region's rural density in 2020, it rises 3.8-fold but the whole-record window expectation rises \
+1.81-fold at 5 km and 1.21-fold at 28 km; at Sallisaw, 4 times rural, it rises 1.58-fold and the \
+window expectation 1.10-fold at 5 km and 0.99-fold at 28. So "it survives the population \
+correction" means less at a small town than the beta suggests, and every window carries both \
+expectations so the reader can see the size of the correction it actually got. Every tested window \
+reports its expectation and p under both models, and `depends_on_population` says plainly when it \
+is significant under one and not the other.
 
 **The era split, on every whole-record window.** The two halves of the record are not equally \
 good evidence, and a single p cannot say which half a finding came from. Every rated start point \
@@ -319,7 +333,10 @@ shapes, years, ratings and outbreak structure. The detector then runs as run() d
 refitted to each field, 99 relocations per field; every rejection is false. Rejection rates at \
 alpha 0.05 with Wilson 95 percent intervals, 500 fields each unless stated. The population rows \
 were re-measured on 2026-09-25, when the population term took a census per decade; the background \
-rows came back identical to the last digit, as they must, since that model did not change.
+rows came back identical to the last digit, as they must, since that model did not change. Later \
+the same day the maps moved inside counties (each census's own tracts from 1990, housing age \
+before); on those maps only the held-fixed machinery row has been re-measured so far, and the \
+other population rows below are still the decade maps' figures.
 
 *Read the per-test rates below; do not read the "a title anywhere in the run" lines as evidence \
 of anything.* They were measured at 99 relocations, where the smallest p a run can report is \
@@ -369,8 +386,9 @@ intervals, so it is not evidence that the census per decade fixed anything.
 coefficient with it) held at the truth rather than refitted, each field is exchangeable with its \
 own relocations, so only the p-value arithmetic is on trial. Background: excess 3.3 percent [1.8, \
 6.0], deficit 7.0 percent [4.6, 10.5], the named point 5.7 percent [3.6, 8.9]. Background and \
-population: excess 2.7 percent [1.4, 5.2], deficit 5.7 percent [3.6, 8.9], the named point 5.7 \
-percent [3.6, 8.9]. Every interval brackets 0.05.
+population, on the within-county maps: excess 6.0 percent [3.8, 9.3], deficit 4.3 percent [2.5, \
+7.3], the named point 5.0 percent [3.0, 8.1] (2.7, 5.7 and 5.7 on the decade maps). Every interval \
+brackets 0.05.
 
 Reproduce with, for example, `uv run python -c "import duckdb, json; from types import \
 SimpleNamespace as N; from wxledger import tracks; con = duckdb.connect('data/wxledger.duckdb', \
@@ -445,10 +463,11 @@ symmetric. For excesses it is conservative: 3.3 percent held fixed against 0.6 f
 population model's deficits on fields that really follow population it ran the other way while \
 2020's people stood in for every year, 5.3 percent held fixed against 7.6 fitted, which was put \
 down to beta being fitted once to the observed tracks and never refitted in the relocations; with \
-a census per decade it reads 5.7 held fixed against 5.2 fitted. Both pairs sit inside overlapping \
-intervals, so the honest reading is that a population-model hole has not been shown to run hot at \
-the chosen bandwidth, not that it has been shown not to. With the mountain lean in Known limits, a \
-hole is still the least-verified thing this detector reports.
+a census per decade it read 5.7 held fixed against 5.2 fitted, and on the within-county maps the \
+held-fixed rate is 4.3 percent [2.5, 7.3], the fitted one not yet re-measured. Both pairs sit \
+inside overlapping intervals, so the honest reading is that a population-model hole has not been \
+shown to run hot at the chosen bandwidth, not that it has been shown not to. With the mountain \
+lean in Known limits, a hole is still the least-verified thing this detector reports.
 
 **Power, measured.** A hotspot planted in the same fields: extra single-track storms (copies of \
 real F1/EF1+ tracks, each on its own day) with midpoints inside a disk around the least \
@@ -486,29 +505,29 @@ window is p 0.0075 against the background and 0.97 with population, while an ope
 
 **Runtime.** Measured with OMP, MKL, OpenBLAS and Polars capped at 4 threads and DuckDB at 4 \
 (numpy and scipy's FFT run on one core here, and the relocations are where the time goes): Van \
-Buren, 11 counties, 3,919 tracks and 1,768 centres, 37 seconds; Arkansas, 75 counties, 8,491 \
-tracks and 11,070 centres, 3 minutes 26 seconds. Both at the default 999 relocations per model.
+Buren, 11 counties, 3,919 tracks and 1,768 centres, 39 seconds; Arkansas, 75 counties, 8,491 \
+tracks and 11,070 centres, 3 minutes 30 seconds. Both at the default 999 relocations per model.
 
 **Known limits.** Circles on a lattice, not county polygons. A track is a straight segment; a \
-curving path is measured to its chord. Inside a county, people are placed where the 2020 tracts \
-put them: each census scales a county's 2020 tracts to that county's count, so a county's growth \
-reaches the population term but a move inside it does not: where a county's people left its farms \
-for its towns, the scaling puts too many of 1950's people in the towns. F-scale ratings before \
-about 1975 were assigned years later and run high, so the whole record holds more F1-and-up \
-tornadoes per year than modern rating would give it. Each era is tested against its own era's \
-background, which absorbs that wherever the old practice ran high evenly across the region, so it \
-reaches the count lines -- where the whole record sits beside the years since 1996, and every such \
-line says so -- and not, to first order, the p-values. The storm-block link is a rule, not an \
-observation: two separate storms on one day within about 60 km become one block, which makes the \
-test slightly more conservative, never less. The cross-validation, the population fit and the \
-background see the same data as the test, and none of that is repeated inside the relocations. \
-Calibration holds the bandwidth at the value cross-validation chose on the real data rather than \
-re-choosing it per field. The Van Buren area's own tracks sit slightly below its 57 km background \
-at the smallest radii (the Ouachita and Boston Mountains are sparser than the smoothing carries), \
-which leans the deficit tests toward finding holes there, and the calibration's truth is smooth at \
-that scale and cannot show it. That lean, and a population-model deficit rate that has not been \
-shown either way (above), are why a hole is the least-verified thing here, and a mountain hole the \
-least of it."""
+curving path is measured to its chord. Before 1990 a county's people are placed by the housing \
+still standing when the ACS counted it: a house pulled down before then counts in no band, so \
+where old farmhouses were abandoned or old town cores cleared, the early decades put too few of \
+their people there and too many in what survived; and 1990's tracts sit at internal points, which \
+in a large rural tract can lie well away from its people. F-scale ratings before about 1975 were \
+assigned years later and run high, so the whole record holds more F1-and-up tornadoes per year \
+than modern rating would give it. Each era is tested against its own era's background, which \
+absorbs that wherever the old practice ran high evenly across the region, so it reaches the count \
+lines -- where the whole record sits beside the years since 1996, and every such line says so -- \
+and not, to first order, the p-values. The storm-block link is a rule, not an observation: two \
+separate storms on one day within about 60 km become one block, which makes the test slightly more \
+conservative, never less. The cross-validation, the population fit and the background see the same \
+data as the test, and none of that is repeated inside the relocations. Calibration holds the \
+bandwidth at the value cross-validation chose on the real data rather than re-choosing it per \
+field. The Van Buren area's own tracks sit slightly below its 57 km background at the smallest \
+radii (the Ouachita and Boston Mountains are sparser than the smoothing carries), which leans the \
+deficit tests toward finding holes there, and the calibration's truth is smooth at that scale and \
+cannot show it. That lean, and a population-model deficit rate that has not been shown either way \
+(above), are why a hole is the least-verified thing here, and a mountain hole the least of it."""
 
 # ----------------------------------------------------------------- small helpers
 
@@ -1147,104 +1166,43 @@ def _choose_bandwidth(
 # ------------------------------------------------------------------- population
 
 
-_SCALE_SQL = """
-WITH now AS (
-    SELECT substr(geoid, 1, 5) AS fips, sum(population) AS p
-    FROM tract_population WHERE vintage = $vintage GROUP BY 1
-),
-past AS (
-    SELECT year, county_fips AS fips, population AS p
-    FROM county_population WHERE list_contains($years, year)
-),
-st_now AS (SELECT substr(fips, 1, 2) AS st, sum(p) AS p FROM now GROUP BY 1),
-st_past AS (SELECT year, substr(fips, 1, 2) AS st, sum(p) AS p FROM past GROUP BY 1, 2)
-SELECT now.fips, y.year, past.p / nullif(now.p, 0), st_past.p / nullif(st_now.p, 0)
-FROM now
-CROSS JOIN (SELECT unnest($years) AS year) AS y
-LEFT JOIN past ON past.fips = now.fips AND past.year = y.year
-LEFT JOIN st_now ON st_now.st = substr(now.fips, 1, 2)
-LEFT JOIN st_past ON st_past.st = substr(now.fips, 1, 2) AND st_past.year = y.year
-"""
-
-
-def _county_scale(
-    con: duckdb.DuckDBPyConnection, vintage: int, fips: list[str]
-) -> tuple[np.ndarray, np.ndarray]:
-    """(scale, own), each (county, census): the factor that takes a county's `vintage`
-    tracts to each census in CENSUS_YEARS, and whether it is the county's own.
-
-    The factor is the county's count that census over its count in `vintage`. A county
-    with no count that census (created or re-coded since, Virginia Beach for one) takes
-    its state's ratio, the right scale for people who were then counted in the counties
-    it came from. With no county counts loaded at all, `vintage` stands in (factor 1).
-    """
-    k_of = {y: k for k, y in enumerate(CENSUS_YEARS)}
-    row = {f: i for i, f in enumerate(fips)}
-    scale = np.ones((len(fips), len(CENSUS_YEARS)))
-    own = np.zeros((len(fips), len(CENSUS_YEARS)), dtype=bool)
-    try:
-        got = con.execute(_SCALE_SQL, {"vintage": vintage, "years": list(CENSUS_YEARS)}).fetchall()
-    except duckdb.Error:  # an older store, opened read-only, has no county_population
-        got = []
-    for f, year, own_ratio, state_ratio in got:
-        i = row.get(f)
-        if i is None:
-            continue
-        if own_ratio is not None:
-            scale[i, k_of[year]] = own_ratio
-            own[i, k_of[year]] = True
-        elif state_ratio is not None:
-            scale[i, k_of[year]] = state_ratio
-    if vintage in k_of:  # the tract map itself needs no scaling
-        scale[:, k_of[vintage]] = 1.0
-        own[:, k_of[vintage]] = True
-    return scale, own
-
-
 def _population(
     con: duckdb.DuckDBPyConnection, frame: _Frame
-) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
+) -> tuple[np.ndarray | None, dict[str, Any]]:
     """(z, tracts). z is log(people per square km + floor) on the lattice, smoothed at
-    town scale, one map per census in CENSUS_YEARS: the latest tract map with every
-    county scaled to its count that census (_county_scale). tracts holds the tract
-    points, their latest populations, each census's factors, and per census the share
-    of the region's people scaled by their own county's count. (None, empty) when no
-    tract populations are loaded."""
-    none: dict[str, np.ndarray] = {"x": np.zeros(0), "y": np.zeros(0), "pop": np.zeros(0)}
-    la, lb, lo_a, lo_b = frame.bbox_latlon(pad_km=3.0 * POP_SCALE_KM)
-    try:
-        vintage = con.execute("SELECT max(vintage) FROM tract_population").fetchone()[0]
-    except duckdb.Error:
+    town scale, one map per census in CENSUS_YEARS (population.census_maps: a census's
+    own tracts from 1990 on, the decades before carried back from 1990 by county
+    counts and the age of the housing). tracts holds each census's points and people,
+    how each map was built and the share of its people scaled by their own county's
+    count, with the latest census's points also as x, y and pop. (None, empty) when
+    no tract populations are loaded."""
+    from wxledger import population
+
+    none: dict[str, Any] = {"x": np.zeros(0), "y": np.zeros(0), "pop": np.zeros(0)}
+    maps = population.census_maps(con, frame.bbox_latlon(pad_km=3.0 * POP_SCALE_KM), CENSUS_YEARS)
+    if not maps:
         return None, none
-    if vintage is None:
-        return None, none
-    rows = con.execute(
-        "SELECT substr(geoid, 1, 5), lat, lon, population FROM tract_population "
-        "WHERE vintage = ? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
-        [vintage, la, lb, lo_a, lo_b],
-    ).fetchall()
-    if not rows:
-        return None, none
-    counties = sorted({r[0] for r in rows})
-    ci = {f: i for i, f in enumerate(counties)}
-    arr = np.array([r[1:] for r in rows], dtype=np.float64)
-    x, y = frame.project(arr[:, 0], arr[:, 1])
-    pop = arr[:, 2]
-    scale, own = _county_scale(con, int(vintage), counties)
-    rows_c = np.array([ci[r[0]] for r in rows], dtype=np.int64)
-    t_scale = scale[rows_c].T  # (census, tract)
-    share = (own[rows_c].T * pop).sum(axis=1) / max(float(pop.sum()), 1.0)
+    have = sorted(maps)
     smooth = _Smoother((frame.ny, frame.nx), POP_SCALE_KM / frame.g)
-    z = np.stack(
-        [
-            np.log(
-                smooth(_grid_counts(frame, x, y, pop * t_scale[k])) / (frame.g * frame.g)
-                + POP_FLOOR_PER_KM2
-            )
-            for k in range(len(CENSUS_YEARS))
-        ]
-    )
-    return z, {"x": x, "y": y, "pop": pop, "scale": t_scale, "own_share": share}
+    z, points, method, share = [], [], [], []
+    for year in CENSUS_YEARS:
+        # a census no tract of which reaches the box takes the nearest one that does
+        m = maps.get(year) or maps[min(have, key=lambda v: abs(v - year))]
+        x, y = frame.project(m["lat"], m["lon"])
+        points.append((x, y, m["pop"]))
+        people = smooth(_grid_counts(frame, x, y, m["pop"])) / (frame.g * frame.g)
+        z.append(np.log(people + POP_FLOOR_PER_KM2))
+        method.append(m["method"])
+        share.append(m["own_share"])
+    x, y, pop = points[-1]
+    return np.stack(z), {
+        "x": x,
+        "y": y,
+        "pop": pop,
+        "by_census": points,
+        "method": method,
+        "own_share": np.array(share),
+    }
 
 
 BETA_BOUND = 5.0
@@ -2059,7 +2017,7 @@ class _Problem:
     storms_conv: _Conv
     z: np.ndarray | None  # (census, ny, nx) log population density, see _population
     places: dict[str, Any]
-    tracts: dict[str, np.ndarray]
+    tracts: dict[str, Any]
     cx: np.ndarray  # every centre, lattice then county centroids, km
     cy: np.ndarray
 
@@ -2137,7 +2095,7 @@ def _problem_from(
     tr: _Tracks,
     z: np.ndarray | None,
     places: dict[str, Any],
-    tracts: dict[str, np.ndarray],
+    tracts: dict[str, Any],
 ) -> _Problem:
     s_idx = np.nonzero(tr.block_size[tr.block] == 1)[0] if tr.n else np.zeros(0, dtype=np.int64)
     tr_s = _subset(tr, s_idx)
@@ -2386,14 +2344,15 @@ def _people_within(prob: _Problem, x: float, y: float, r: float) -> int | None:
 
 
 def _people_by_census(prob: _Problem, x: float, y: float, r: float) -> dict[str, int] | None:
-    """People within r at each census, as the population model saw them: the latest
-    tracts scaled county by county, so a place's growth inside its county is not in it."""
-    t = prob.tracts
-    if not t["pop"].size or "scale" not in t:
+    """People within r at each census, as the population model saw them."""
+    maps = prob.tracts.get("by_census")
+    if not maps:
         return None
-    near = np.hypot(t["x"] - x, t["y"] - y) <= r
-    per = (t["scale"][:, near] * t["pop"][near]).sum(axis=1)
-    return {str(y_): int(round(float(v))) for y_, v in zip(CENSUS_YEARS, per, strict=True)}
+    out = {}
+    for year, (px, py, pop) in zip(CENSUS_YEARS, maps, strict=True):
+        near = np.hypot(px - x, py - y) <= r
+        out[str(year)] = int(round(float(pop[near].sum())))
+    return out
 
 
 def _track_rows_json(prob: _Problem, idx: np.ndarray, dist: np.ndarray) -> list[dict[str, Any]]:
@@ -2867,10 +2826,14 @@ def run(
             f"{LEVELS[c % 3]} {'1996+' if c >= 3 else 'pre-1996'}": _num(b, 3)
             for c, b in enumerate(res.fit.beta)
         },
-        # Per census, the share of the region's people scaled by their own county's
-        # count. 1 everywhere is the normal case; below 1, some counties took their
-        # state's ratio; 0 means no county counts were loaded and the tract year stood
-        # in for that census.
+        # Per census, how its map was built ("1990 tracts" for a census's own, else
+        # the tracts it was carried from and what moved them), and the share of the
+        # region's people scaled by their own county's count: 1 is the normal case,
+        # below 1 some counties took their state's ratio, 0 means no county counts
+        # were loaded and the tracts stood in unscaled.
+        "population_census_method": None
+        if res.fit.beta is None or "method" not in prob.tracts
+        else dict(zip((str(y) for y in CENSUS_YEARS), prob.tracts["method"], strict=True)),
         "population_county_share": None
         if res.fit.beta is None or "own_share" not in prob.tracts
         else {
@@ -3553,3 +3516,75 @@ def power(
         seed=seed,
         alpha=alpha,
     )
+
+
+def backcast_check(
+    con: duckdb.DuckDBPyConnection,
+    sel: Any,
+    *,
+    truths: tuple[int, ...] = (1990, 2000, 2010),
+    base: int = 2020,
+    bandwidth_km: float = 2.0 * R_MAX_KM,
+    margin_km: float = MARGIN_KM,
+) -> dict[str, Any]:
+    """How well a census map built without its own tracts matches the real one.
+
+    For each census in `truths`, three maps are built from the `base` census's tracts
+    as population.census_maps builds a census that has none: the base as it stands,
+    scaled to county counts, and scaled then moved by housing age. Each is compared
+    with the truth's own tracts on the covariate the population model uses -- log
+    density smoothed at POP_SCALE_KM less its regional average at `bandwidth_km` --
+    over the area's lattice centres: the correlation and the root mean square
+    difference over every centre, and over the tenth of centres where the truth
+    differs most from the base as it stands, which is where the methods can differ
+    at all. Reads the store; writes nothing.
+    """
+    from wxledger import population
+
+    frame = _build_frame(con, sel, margin_km=margin_km)
+    if frame is None:
+        raise ValueError("the selection has no counties in the store")
+    box = frame.bbox_latlon(pad_km=3.0 * POP_SCALE_KM)
+    shape, g = (frame.ny, frame.nx), frame.g
+    town, wide = _Smoother(shape, POP_SCALE_KM / g), _Smoother(shape, bandwidth_km / g)
+    wm = frame.w_mask.astype(np.float64)
+    edge = wide(wm)
+
+    def zt(m: dict[str, Any]) -> np.ndarray:
+        x, y = frame.project(m["lat"], m["lon"])
+        z = np.log(town(_grid_counts(frame, x, y, m["pop"])) / (g * g) + POP_FLOOR_PER_KM2)
+        full = np.where(frame.w_mask, z - wide(z * wm) / np.maximum(edge, 1e-12), 0.0)
+        return full[frame.aoi_j, frame.aoi_i]
+
+    def score(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
+        return {
+            "r": _num(float(np.corrcoef(a, b)[0, 1]), 3),
+            "rmse": _num(float(np.sqrt(np.mean((a - b) ** 2))), 3),
+        }
+
+    real = population.census_maps(con, box, truths)
+    as_is = population.census_maps(con, box, [base]).get(base)
+    if as_is is None:
+        raise ValueError(f"no {base} tracts in the area")
+    z_base = zt(as_is)
+    out: dict[str, Any] = {
+        "base": base,
+        "bandwidth_km": _num(bandwidth_km, 1),
+        "centres": int(frame.n_lattice),
+        "truths": {},
+    }
+    for year in truths:
+        if real.get(year, {}).get("method") != f"{year} tracts":
+            continue  # no tracts of its own to check against
+        z_true = zt(real[year])
+        changed = np.abs(z_true - z_base) >= np.quantile(np.abs(z_true - z_base), 0.9)
+        rows = {}
+        for name, m in (
+            ("as_is", as_is),
+            ("county", population.census_maps(con, box, [year], base=base, housing=False)[year]),
+            ("housing", population.census_maps(con, box, [year], base=base)[year]),
+        ):
+            z = zt(m)
+            rows[name] = {"all": score(z, z_true), "changed": score(z[changed], z_true[changed])}
+        out["truths"][str(year)] = rows
+    return out
