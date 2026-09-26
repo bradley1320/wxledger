@@ -478,6 +478,26 @@ believes it.*
   and ocean already did. No published title changed: every real run's floors
   were already under 0.05 either way. 593 tests.
 
+- 2026-09-26: **Oklahoma statewide tornado map, and Moore.** tracks over all 77
+  counties (11,726 tracks, 5,857 storm blocks, 328 s), on the within-county
+  population maps. Against the regional background the best window is 10 km
+  around a point 5 km west of Oklahoma City: 47 separate days in 1950-2025
+  against 12.9 expected (p 0.001, q 0.008), 4.4 and 2.7 times expected in the
+  two halves, holdout-confirmed; 321,430 people live in it and the population
+  model explains it entirely (p 1.0). A secondary window takes in the Moore
+  corridor (25 days within 14 km of 6 km east of Newcastle, against 5.8).
+  Against the population model the best window is 6 km south of Blackwell (31
+  days against 10.5, p 0.014, q 0.058), but 27 of the 31 fall before 1996 (4.3
+  times expected, then 0.9): the old-coordinate pattern, and on the bar. The
+  deficits (north of Gate, the Wichita Mountains) are not named. Moore itself,
+  in a Moore-centred pass that is not a fair test (it was chosen for being
+  hit): EF2+ tornadoes passed within 10 km on 9 separate days since 1996
+  against 1.3 expected from the background and 1.8 with population, and that
+  area's population-model sweep names the Moore corridor (F1+ within 14 km on
+  25 days in 1996-2025 against 7.6, p 0.005, q 0.025), the modern half where
+  the coordinates are good. Statewide it is not the top population-model
+  window; Blackwell, an old-record excess, outranks it.
+
 ## What survived, and what did not
 *Numbers below are after the 2026-09-05 audit recalibrated trend and seasonality.
 Several claims from before it did not survive; they are listed so the change is
@@ -555,7 +575,7 @@ q 0.05, all from scan; none survived review.*
    (Besag-Clifford) keeps the p exact. Also open: the decades before 1990 lean
    on housing that survived to about 2019, so where old farmhouses were
    abandoned or town cores cleared they place too few people; and tracks has
-   been scanned only for Van Buren and Arkansas.
+   been scanned only for Van Buren, Arkansas and Oklahoma.
 2. **Snow where no composite reaches the present.** Trends and storms are done
    (see What's done). Van Buren and Washington cannot build a snow composite
    ending in the latest year, because most stations' snow records stop covering
