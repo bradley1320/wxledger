@@ -643,6 +643,17 @@ Nothing.
 ## Decisions worth remembering
 <!-- Append-only, newest first, dated. Record what you REJECTED and why -- that
      is the part that stops an idea being silently retried in six months. -->
+- 2026-12-14: **DuckDB 2.0.1, fixed rather than pinned below 2.** Three
+  breaks: `x -> ...` lambdas are off by default (now `lambda x: ...`, valid
+  since 1.3), an unread `fetchone()` result blocks `register()` and
+  `create_function()` (now `con.complete()` first, so the floor is 2.0), and
+  Storm Events needs `parallel=false` because narratives hold quoted line
+  breaks. Checked by loading every cached raw file under 1.5.6 and 2.0.1:
+  events, event_counties, tornado_tracks and zone_counties came out
+  identical, row for row. The single-threaded read made the nationwide
+  Storm Events load 7% slower (134 s to 144 s). Rejected: pinning
+  `duckdb<2`, which only defers the same work to DuckDB 2.1, where the old
+  lambda syntax is removed outright.
 - 2026-09-24: **Stated before Nebraska was fetched: does autumn rain fall when
   the North Atlantic's spring is warm?** Nebraska has no station data in the
   store and no finding of any kind, so nothing below was chosen by looking at

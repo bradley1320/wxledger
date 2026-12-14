@@ -299,6 +299,9 @@ def register_parse_damage(con: duckdb.DuckDBPyConnection) -> None:
     ).fetchone()[0]
     if n:
         return
+    # fetchone() above leaves the count's result open, and DuckDB 2.0 refuses
+    # create_function() until it is finished (see store.register_frame).
+    con.complete()
     try:
         con.create_function(
             "parse_damage", parse_damage, ["VARCHAR"], "DOUBLE", null_handling="special"
@@ -610,6 +613,9 @@ def load_file(
         "CREATE OR REPLACE TEMP TABLE se_raw AS SELECT * FROM read_csv("
         f"'{posix}', header=true, all_varchar=true, compression='gzip', "
         "delim=',', quote='\"', escape='\"', null_padding=true, "
+        # Narratives hold quoted line breaks, which DuckDB 2.0's parallel reader
+        # refuses alongside null_padding.
+        "parallel=false, "
         # 1997 has one row with an unterminated quote; strict mode aborted the
         # whole year for it. Tolerate, skip what still fails, count the skips.
         "strict_mode=false, ignore_errors=true, store_rejects=true)" + where,

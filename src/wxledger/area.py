@@ -30,7 +30,7 @@ import duckdb
 import httpx
 import polars as pl
 
-from wxledger.store import ArrowStream, log_ingest, raw_dir
+from wxledger.store import log_ingest, raw_dir, register_frame
 
 KM_PER_MILE = 1.609344
 EARTH_RADIUS_KM = 6371.0088
@@ -239,7 +239,7 @@ def _bulk_load(
     mode 'reload' deletes everything then inserts (the station index, which
     is a snapshot: a station dropped from the file should vanish here too)."""
     view = f"_wx_src_{table}"
-    con.register(view, ArrowStream(df))
+    register_frame(con, view, df)
     try:
         con.begin()
         if mode == "reload":

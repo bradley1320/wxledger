@@ -14,7 +14,7 @@ dependencies = [
     # The store. DuckDB works out of core, which is what lets a nationwide
     # GHCN load (~2 billion daily rows) fit a 32 GB machine. polars for
     # frames, never pandas; tests/test_import_surface.py enforces that.
-    "duckdb>=1.1",
+    "duckdb>=2.0",
     "polars>=1.0",
     "httpx>=0.27",
     "numpy>=2.5.2",

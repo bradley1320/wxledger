@@ -40,7 +40,7 @@ import httpx
 import numpy as np
 import polars as pl
 
-from wxledger.store import ArrowStream, log_ingest, raw_dir
+from wxledger.store import log_ingest, raw_dir, register_frame
 from wxledger.storm_events import download_file
 
 SOURCE = "census_pop"
@@ -165,7 +165,7 @@ def _load_rows(con: duckdb.DuckDBPyConnection, vintage: int, rows: list[tuple]) 
         orient="row",
     )
     view = "_wx_tracts"
-    con.register(view, ArrowStream(df))
+    register_frame(con, view, df)
     try:
         con.begin()
         con.execute("DELETE FROM tract_population WHERE vintage = ?", [vintage])
@@ -326,7 +326,7 @@ def load_counties(con: duckdb.DuckDBPyConnection, rows: list[tuple[int, str, int
         orient="row",
     )
     view = "_wx_county_population"
-    con.register(view, ArrowStream(df))
+    register_frame(con, view, df)
     try:
         con.begin()
         con.execute("DELETE FROM county_population")

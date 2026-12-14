@@ -171,8 +171,12 @@ numbers and the story belong in STATE.md and the commit that found them.
   works out of core; aggregate in SQL and pull the result.
 - **DuckDB to polars needs pyarrow, which is not a dependency**:
   `con.register(df)`, `rel.pl()` and `df.to_arrow()` all raise without it. Pull
-  with `fetchnumpy()` (series.py), push with `store.ArrowStream`. Do not add
+  with `fetchnumpy()` (series.py), push with `store.register_frame`. Do not add
   pyarrow casually; the extras split is deliberate.
+- **DuckDB 2.0 keeps a `fetchone()` result open** until a fetch comes back
+  empty, and `register()` / `create_function()` raise ResourceInUseException
+  while one is. Register frames through `store.register_frame`, which calls
+  `con.complete()` first; never read a result row by row across a register.
 - **DuckDB's `list_distinct` promises no order**: it reversed a list on Linux
   that Windows kept. Order explicitly, or keep first appearances with
   `list_filter` over `list_position`.

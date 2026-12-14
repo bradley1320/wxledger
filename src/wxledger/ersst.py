@@ -68,7 +68,7 @@ import httpx
 import numpy as np
 import polars as pl
 
-from wxledger.store import ArrowStream, log_ingest, raw_dir
+from wxledger.store import log_ingest, raw_dir, register_frame
 from wxledger.storm_events import download_file
 
 SOURCE = "ersst"
@@ -166,7 +166,7 @@ def load_file(con: duckdb.DuckDBPyConnection, path: Path | str, year: int) -> in
     makes: the full record is ~23 million rows and an ART index over it buys
     nothing that re-running a year does not already give.
     """
-    con.register("_ersst_year", ArrowStream(_frame(parse_file(path), year)))
+    register_frame(con, "_ersst_year", _frame(parse_file(path), year))
     try:
         con.begin()
         try:

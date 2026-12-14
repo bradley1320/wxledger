@@ -307,6 +307,19 @@ class ArrowStream:
         return self.frame.__arrow_c_stream__(requested_schema)
 
 
+def register_frame(con: duckdb.DuckDBPyConnection, name: str, frame: pl.DataFrame) -> None:
+    """Expose a polars frame to SQL as `name`, through ArrowStream.
+
+    DuckDB 2.0 keeps an execute() result open until a fetch comes back empty,
+    so fetchone() on a one-row query (every count(*) here) leaves it open, and
+    register() then raises ResourceInUseException. complete() finishes that
+    result first and is a no-op when nothing is open. Nothing in the package
+    reads a result row by row, so no caller loses rows to it.
+    """
+    con.complete()
+    con.register(name, ArrowStream(frame))
+
+
 def utcnow() -> datetime:
     """Naive UTC timestamp, the convention for every *_at column."""
     return datetime.now(UTC).replace(tzinfo=None)
