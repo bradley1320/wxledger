@@ -2,6 +2,8 @@
 
 Nationwide weather event log and anomaly scanner. Ingests NOAA station history and storm reports, finds what's unusual.
 
+![Bar chart from a wxledger run: daily record highs against record lows each year at Fort Smith, Arkansas, 2017 to 2026. Highs outnumber lows 69 to 13.](docs/fort-smith-records.png)
+
 ## Sample output
 
 Abridged from the report for Van Buren, Arkansas at 50 miles: 1,886 candidate findings, 1,304 of them tested. Every row is a candidate, not a conclusion.
