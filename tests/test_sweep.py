@@ -14,7 +14,7 @@ The calibration and power measurements quoted in `sweep.METHOD` live here too,
 behind `WXLEDGER_SLOW=1`, so the numbers in the method text can be reproduced
 rather than believed:
 
-    WXLEDGER_SLOW=1 uv run --directory C:/Users/bradl/weather pytest -q -s \
+    WXLEDGER_SLOW=1 uv run --directory /path/to/wxledger pytest -q -s \
         tests/test_sweep.py -k "calibration or power"
 
 They take about 25 and 6 minutes respectively and are skipped by default.
